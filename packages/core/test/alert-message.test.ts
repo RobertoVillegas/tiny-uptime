@@ -71,6 +71,33 @@ describe("formatAlert", () => {
   });
 });
 
+describe("formatAlert in Spanish", () => {
+  it("words every kind of alert in Spanish", () => {
+    const opened = formatAlert(event({ link: "https://up.example/app/incidents?incident=i1" }), "es");
+    expect(opened).toMatchObject({ tone: "down", title: "Site está caído", text: "🔴 Site está caído — HTTP 503" });
+    expect(opened.body).toBe(
+      [
+        "El monitor falló sus chequeos consecutivos y se abrió un incidente.",
+        "",
+        "Monitor: Site",
+        "Destino: https://site.example/",
+        "Causa: HTTP 503",
+        "Inicio: 2026-11-02 10:00 UTC",
+        "",
+        "Ver incidente: https://up.example/app/incidents?incident=i1",
+      ].join("\n"),
+    );
+    expect(formatAlert(event({ kind: "reminder", count: 2 }), "es").text).toBe(
+      "⏰ Site sigue caído y nadie lo ha atendido — recordatorio 2",
+    );
+    expect(formatAlert(event({ kind: "escalated", count: 1, slow: true }), "es").title).toBe("Site sigue respondiendo lento");
+    const resolved = formatAlert(event({ kind: "resolved", incident: { ...event().incident, resolvedAt: start + 5 * 60_000 } }), "es");
+    expect(resolved.title).toBe("Site ya se recuperó");
+    expect(resolved.body).toContain("Caído durante: 5 min\nResuelto: 2026-11-02 10:05 UTC");
+    expect(formatAlert(testAlert("abc", start), "es").text).toBe("🔔 Alerta de prueba de tiny-uptime — este canal está conectado.");
+  });
+});
+
 describe("duration", () => {
   it("rounds to minutes, at least one", () => {
     expect(duration(0)).toBe("1 min");

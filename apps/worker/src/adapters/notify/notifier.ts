@@ -4,6 +4,7 @@ import { sendEmail, type EmailSetup } from "./email";
 import { sendLark } from "./lark";
 import { sendNtfy } from "./ntfy";
 import { sendPagerDuty } from "./pagerduty";
+import { sendSidetone } from "./sidetone";
 import { sendSlack } from "./slack";
 import { sendTeams } from "./teams";
 import { sendTelegram } from "./telegram";
@@ -38,6 +39,8 @@ export function createNotifier(env: EmailSetup & LinkSetup): Notifier {
           return sendPagerDuty(channel, event);
         case "email":
           return sendEmail(env, channel, event);
+        case "sidetone":
+          return sendSidetone(channel, event);
       }
     },
   };

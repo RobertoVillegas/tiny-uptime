@@ -5,6 +5,7 @@ import type { AlertEvent } from "@tiny-uptime/core";
 import { sendEmail } from "../src/adapters/notify/email";
 import { createNotifier } from "../src/adapters/notify/notifier";
 import { sendNtfy } from "../src/adapters/notify/ntfy";
+import { sendSidetone } from "../src/adapters/notify/sidetone";
 import { sendSlack } from "../src/adapters/notify/slack";
 import { sendTeams } from "../src/adapters/notify/teams";
 import type { Env } from "../src/runtime/env";
@@ -21,6 +22,7 @@ let sites: Record<string, number> = {};
 
 const TELEGRAM_TOKEN = "123456789:AAEhBP0av18ZZ-fake_token_value_1234";
 const ROUTING_KEY = "R0UTINGKEY0000000000000000abcd12";
+const SIDETONE_URL = "https://sidetone.page/hooks/whk_s3cretT0ken";
 
 beforeEach(() => {
   sent = [];
@@ -115,6 +117,9 @@ describe("channel settings", () => {
     expect(await field({ type: "telegram", botToken: TELEGRAM_TOKEN, chatId: "me" })).toBe("chatId");
     expect(await field({ type: "pagerduty", routingKey: "short" })).toBe("routingKey");
     expect(await field({ type: "email", to: "not-an-address" })).toBe("to");
+    expect(await field({ type: "sidetone", url: "https://sidetone.page/dashboard" })).toBe("url");
+    expect(await field({ type: "sidetone", url: "http://sidetone.page/hooks/whk_x" })).toBe("url");
+    expect(await field({ type: "sidetone", url: SIDETONE_URL, language: "fr" })).toBe("language");
   });
 
   it("reads webhook rows stored before other channel types existed", async () => {
@@ -350,6 +355,67 @@ describe("PagerDuty", () => {
     // A test resolves a key that never triggered, so nobody is paged.
     await call("POST", `/api/v1/channels/${channel.id}/test`, ws.apiKey);
     expect(sent.at(-1)!.body).toMatchObject({ event_action: "resolve", dedup_key: expect.stringMatching(/^test-/) });
+  });
+});
+
+describe("Sidetone", () => {
+  it("pages on open, resolves on recovery with the incident id as dedup key, and never shows the token", async () => {
+    const ws = await setup();
+    const channel = (await create(ws.apiKey, { type: "sidetone", name: "On call", url: SIDETONE_URL, language: "es" })).body;
+    expect(channel).toMatchObject({ host: "sidetone.page", target: "sidetone.page/hooks/••••••••" });
+    expect(JSON.stringify(channel)).not.toContain("whk_");
+
+    const monitor = await call("POST", "/api/v1/monitors", ws.apiKey, {
+      type: "http",
+      name: "Site",
+      url: "https://site.test/",
+      failureThreshold: 1,
+      paused: true,
+    });
+    await runInDurableObject(stub(ws.id), async (object: Workspace, state) => {
+      state.storage.sql.exec("UPDATE monitor SET paused = 0, status = 'pending', next_at = 1 WHERE id = ?", monitor.body.id);
+      sites["https://site.test/"] = 503;
+      await object.alarm();
+      state.storage.sql.exec("UPDATE monitor SET next_at = 1");
+      sites["https://site.test/"] = 200;
+      await object.alarm();
+    });
+    const incident = (await call("GET", "/api/v1/incidents", ws.apiKey)).body[0];
+    const link = `https://uptime.athas.mx/app/incidents?incident=${incident.id}`;
+    const [opened, resolved, ...rest] = sent.filter((s) => s.url === SIDETONE_URL).map((s) => s.body);
+    expect(rest).toEqual([]);
+    expect(opened).toMatchObject({ title: "🔴 Site está caído", dedupKey: incident.id, urgency: "high", url: link });
+    expect(opened.body).toContain("Causa: HTTP 503");
+    expect(opened.body).toContain(`Ver incidente: ${link}`);
+    expect(resolved).toMatchObject({ action: "resolve", dedupKey: incident.id });
+    expect(resolved.body).toMatch(/^Los chequeos vuelven a pasar/);
+    expect(resolved).not.toHaveProperty("urgency");
+
+    // A test opens a quiet page and resolves it straight away, so nobody is woken.
+    sent = [];
+    const test = await call("POST", `/api/v1/channels/${channel.id}/test`, ws.apiKey);
+    expect(test.status, test.text).toBe(200);
+    expect(sent.map((s) => s.body)).toEqual([
+      expect.objectContaining({ title: "🔔 Alerta de prueba de tiny-uptime", urgency: "low", dedupKey: expect.stringMatching(/^test-/) }),
+      expect.objectContaining({ action: "resolve", dedupKey: sent[0]!.body.dedupKey }),
+    ]);
+  });
+
+  it("pages slow responses as low, words alerts in English by default, and reports a refused page", async () => {
+    const base = { id: "c", name: "c", enabled: true, createdAt: 0, type: "sidetone" as const, url: SIDETONE_URL };
+    await sendSidetone({ ...base, language: "en" }, { ...event("Site", "slower than 500 ms"), slow: true });
+    expect(sent.at(-1)!.body).toMatchObject({ title: "🟡 Site is responding slowly", urgency: "low" });
+    await sendSidetone({ ...base, language: "en" }, { ...event("x".repeat(200)), kind: "reminder", count: 2 });
+    expect(sent.at(-1)!.body).toMatchObject({ urgency: "high", dedupKey: "inc1" });
+    expect(sent.at(-1)!.body.title).toHaveLength(80);
+
+    receivers[SIDETONE_URL] = () => Response.json({ ok: false, error: "Unknown webhook" }, { status: 404 });
+    const refused = await sendSidetone({ ...base, language: "en" }, event("Site"));
+    expect(refused.isErr() && refused.error.message).toBe("sidetone.page responded HTTP 404");
+    // the test sends no resolve after a refused page
+    sent = [];
+    await sendSidetone({ ...base, language: "en" }, { ...event("Site"), test: true });
+    expect(sent).toHaveLength(1);
   });
 });
 

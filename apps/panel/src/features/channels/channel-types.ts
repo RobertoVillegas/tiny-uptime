@@ -8,6 +8,7 @@ export const CHANNEL_TYPE_OPTIONS: { value: ChannelType; label: string }[] = [
   { value: "telegram", label: "Telegram" },
   { value: "ntfy", label: "ntfy" },
   { value: "email", label: "Email" },
+  { value: "sidetone", label: "Sidetone (iPhone on-call)" },
   { value: "pagerduty", label: "PagerDuty" },
   { value: "lark", label: "Lark / Feishu" },
   { value: "webhook", label: "Webhook (JSON)" },
@@ -15,17 +16,17 @@ export const CHANNEL_TYPE_OPTIONS: { value: ChannelType; label: string }[] = [
 
 export const CHANNEL_TYPE_LABEL = Object.fromEntries(CHANNEL_TYPE_OPTIONS.map((o) => [o.value, o.label])) as Record<ChannelType, string>;
 
-export type SettingField = "url" | "topic" | "token" | "priority" | "secret" | "botToken" | "chatId" | "routingKey" | "to";
+export type SettingField = "url" | "topic" | "token" | "priority" | "secret" | "botToken" | "chatId" | "routingKey" | "to" | "language";
 
 type FieldSpec = {
-  name: Exclude<SettingField, "priority">;
+  name: Exclude<SettingField, "priority" | "language">;
   label: string;
   description?: string;
   placeholder?: string;
   kind?: "url" | "email" | "secret";
 };
 
-/** The settings each type asks for, with where to find them; ntfy's priority is a select, added by the form. */
+/** The settings each type asks for, with where to find them; ntfy's priority and Sidetone's language are selects, added by the form. */
 export const CHANNEL_FIELDS: Record<ChannelType, FieldSpec[]> = {
   webhook: [
     {
@@ -103,6 +104,16 @@ export const CHANNEL_FIELDS: Record<ChannelType, FieldSpec[]> = {
       label: "Integration key",
       kind: "secret",
       description: "From an Events API v2 integration. Outages trigger an incident and recoveries resolve it.",
+    },
+  ],
+  sidetone: [
+    {
+      name: "url",
+      label: "Webhook URL",
+      kind: "url",
+      placeholder: "https://sidetone.page/hooks/whk_…",
+      description:
+        "From a Sidetone service connected to an on-call group. Outages ring until someone acknowledges, recoveries resolve the page, and slow responses and tests arrive once, quietly.",
     },
   ],
   email: [{ name: "to", label: "Send to", kind: "email", placeholder: "oncall@example.com" }],

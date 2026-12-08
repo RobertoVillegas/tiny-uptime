@@ -1,7 +1,19 @@
 import * as v from "valibot";
 import { hostIsPrivate } from "./public-host";
+import { STATUS_LANGUAGES } from "./status-page";
 
-export const CHANNEL_TYPES = ["webhook", "slack", "discord", "teams", "ntfy", "lark", "telegram", "pagerduty", "email"] as const;
+export const CHANNEL_TYPES = [
+  "webhook",
+  "slack",
+  "discord",
+  "teams",
+  "ntfy",
+  "lark",
+  "telegram",
+  "pagerduty",
+  "email",
+  "sidetone",
+] as const;
 export type ChannelType = (typeof CHANNEL_TYPES)[number];
 
 /** Lark and Feishu custom bots live only on these hosts; anything else is not a Lark hook. */
@@ -99,6 +111,25 @@ const PagerDutyChannel = v.object({
   routingKey: v.pipe(v.string(), v.trim(), v.regex(/^[A-Za-z0-9]{20,64}$/, "must be an Events API v2 integration key")),
 });
 
+const SidetoneChannel = v.object({
+  type: v.literal("sidetone"),
+  name,
+  enabled,
+  /**
+   * A Sidetone service's webhook URL, which carries its secret in the path. Any https host, so a self-hosted Sidetone
+   * works too. Connect the service to an on-call group and outages page whoever is on call.
+   */
+  url: v.pipe(
+    publicUrl,
+    v.check((value) => {
+      const u = new URL(value);
+      return u.protocol === "https:" && /^\/hooks\/whk_[A-Za-z0-9_-]+$/.test(u.pathname) && !u.search && !u.hash;
+    }, "must be a Sidetone webhook URL, such as https://sidetone.page/hooks/whk_…"),
+  ),
+  /** The language alerts are worded in. */
+  language: v.optional(v.picklist(STATUS_LANGUAGES, "must be en or es"), "en"),
+});
+
 const EmailChannel = v.object({
   type: v.literal("email"),
   name,
@@ -117,6 +148,7 @@ export const ChannelInput = v.variant("type", [
   TelegramChannel,
   PagerDutyChannel,
   EmailChannel,
+  SidetoneChannel,
 ]);
 export type ChannelInput = v.InferOutput<typeof ChannelInput>;
 export type ChannelDraft = v.InferInput<typeof ChannelInput>;

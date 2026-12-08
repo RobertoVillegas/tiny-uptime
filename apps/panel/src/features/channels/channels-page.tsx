@@ -21,7 +21,7 @@ export function ChannelsPage() {
     <>
       <PageHeader
         title="Alerts"
-        description="Where incidents are sent: chat, push, email, PagerDuty or a webhook in OpenUptime's JSON format."
+        description="Where incidents are sent: chat, push, email, PagerDuty, Sidetone or a webhook in OpenUptime's JSON format."
         actions={
           <Button variant="primary" onClick={() => setCreating(true)}>
             <Plus />
