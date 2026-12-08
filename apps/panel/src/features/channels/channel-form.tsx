@@ -1,6 +1,14 @@
 import { useForm, useStore } from "@tanstack/react-form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChannelInput, NTFY_PRIORITIES, STATUS_LANGUAGES, validate, type ChannelDraft, type ChannelType } from "@tiny-uptime/contracts";
+import {
+  ChannelInput,
+  NTFY_PRIORITIES,
+  SIDETONE_URGENCIES,
+  STATUS_LANGUAGES,
+  validate,
+  type ChannelDraft,
+  type ChannelType,
+} from "@tiny-uptime/contracts";
 import { Button } from "@tiny-uptime/ui/components/button";
 import { Field } from "@tiny-uptime/ui/components/field";
 import { Input } from "@tiny-uptime/ui/components/input";
@@ -13,8 +21,8 @@ import { CHANNEL_FIELDS, CHANNEL_TYPE_OPTIONS, type SettingField } from "./chann
 import { fieldMessage } from "../../lib/forms";
 
 /** Every setting is text in the form; only the chosen type's are sent. */
-type Values = { type: ChannelType; name: string; priority: string; language: string } & Record<
-  Exclude<SettingField, "priority" | "language">,
+type Values = { type: ChannelType; name: string; priority: string; language: string; urgency: string } & Record<
+  Exclude<SettingField, "priority" | "language" | "urgency">,
   string
 >;
 
@@ -26,6 +34,7 @@ const INITIAL: Values = {
   token: "",
   priority: "3",
   language: "en",
+  urgency: "high",
   secret: "",
   botToken: "",
   chatId: "",
@@ -40,6 +49,11 @@ const PRIORITIES = NTFY_PRIORITIES.map((p) => ({
 
 const LANGUAGES = STATUS_LANGUAGES.map((l) => ({ value: l, label: { en: "English", es: "Español" }[l] }));
 
+const URGENCIES = SIDETONE_URGENCIES.map((u) => ({
+  value: u,
+  label: { high: "High · rings until acknowledged", low: "Low · one quiet alert" }[u],
+}));
+
 function toDraft(v: Values): ChannelDraft {
   const pick = Object.fromEntries(CHANNEL_FIELDS[v.type].map((f) => [f.name, v[f.name]]).filter(([, value]) => value !== ""));
   return {
@@ -47,7 +61,7 @@ function toDraft(v: Values): ChannelDraft {
     name: v.name,
     ...pick,
     ...(v.type === "ntfy" ? { priority: Number(v.priority) } : {}),
-    ...(v.type === "sidetone" ? { language: v.language } : {}),
+    ...(v.type === "sidetone" ? { language: v.language, urgency: v.urgency } : {}),
   } as ChannelDraft;
 }
 
@@ -149,6 +163,19 @@ export function ChannelForm({ onDone }: { onDone: () => void }) {
           {(field) => (
             <Field label="Language" description="The language alerts are written in." error={errors.language}>
               <Select label="Language" value={field.state.value} onValueChange={(v) => field.handleChange(v)} options={LANGUAGES} />
+            </Field>
+          )}
+        </form.Field>
+      ) : null}
+      {type === "sidetone" ? (
+        <form.Field name="urgency">
+          {(field) => (
+            <Field
+              label="Outages"
+              description="Low suits monitors that go down on a schedule. Slow responses and tests are always low."
+              error={errors.urgency}
+            >
+              <Select label="Outages" value={field.state.value} onValueChange={(v) => field.handleChange(v)} options={URGENCIES} />
             </Field>
           )}
         </form.Field>

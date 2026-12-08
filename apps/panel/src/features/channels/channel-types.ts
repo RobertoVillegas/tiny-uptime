@@ -16,17 +16,28 @@ export const CHANNEL_TYPE_OPTIONS: { value: ChannelType; label: string }[] = [
 
 export const CHANNEL_TYPE_LABEL = Object.fromEntries(CHANNEL_TYPE_OPTIONS.map((o) => [o.value, o.label])) as Record<ChannelType, string>;
 
-export type SettingField = "url" | "topic" | "token" | "priority" | "secret" | "botToken" | "chatId" | "routingKey" | "to" | "language";
+export type SettingField =
+  | "url"
+  | "topic"
+  | "token"
+  | "priority"
+  | "secret"
+  | "botToken"
+  | "chatId"
+  | "routingKey"
+  | "to"
+  | "language"
+  | "urgency";
 
 type FieldSpec = {
-  name: Exclude<SettingField, "priority" | "language">;
+  name: Exclude<SettingField, "priority" | "language" | "urgency">;
   label: string;
   description?: string;
   placeholder?: string;
   kind?: "url" | "email" | "secret";
 };
 
-/** The settings each type asks for, with where to find them; ntfy's priority and Sidetone's language are selects, added by the form. */
+/** The settings each type asks for, with where to find them; ntfy's priority and Sidetone's language and urgency are selects, added by the form. */
 export const CHANNEL_FIELDS: Record<ChannelType, FieldSpec[]> = {
   webhook: [
     {

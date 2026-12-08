@@ -12,7 +12,7 @@ const BODY_MAX = 2000;
  * opens one page, reminders and escalations merge into it, and the recovery resolves it. Sidetone keeps ringing until
  * someone acknowledges, so the page itself is the reminder.
  *
- * A slow response pages as `low`: one ordinary alert, no ringing. A test sends a `low` page and resolves it at once,
+ * A slow response, or any outage on a channel set to `low`, pages as `low`: one ordinary alert, no ringing. A test sends a `low` page and resolves it at once,
  * so trying the channel wakes nobody.
  */
 export async function sendSidetone(channel: ChannelOf<"sidetone">, event: AlertEvent): Promise<Result<void, DeliveryFailed>> {
@@ -25,7 +25,7 @@ export async function sendSidetone(channel: ChannelOf<"sidetone">, event: AlertE
     title: clip(`${message.emoji} ${message.title}`, TITLE_MAX),
     body: clip(message.body, BODY_MAX),
     dedupKey,
-    urgency: event.slow || event.test ? "low" : "high",
+    urgency: event.slow || event.test || channel.urgency === "low" ? "low" : "high",
     ...(event.link ? { url: event.link } : {}),
   });
   if (page.isErr() || !event.test) return page;

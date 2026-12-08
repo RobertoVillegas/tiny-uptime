@@ -19,6 +19,7 @@ export type ChannelType = (typeof CHANNEL_TYPES)[number];
 /** Lark and Feishu custom bots live only on these hosts; anything else is not a Lark hook. */
 export const LARK_HOSTS = ["open.larksuite.com", "open.feishu.cn"] as const;
 export const NTFY_PRIORITIES = [1, 2, 3, 4, 5] as const;
+export const SIDETONE_URGENCIES = ["high", "low"] as const;
 
 const name = v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(100));
 const enabled = v.optional(v.boolean(), true);
@@ -128,6 +129,11 @@ const SidetoneChannel = v.object({
   ),
   /** The language alerts are worded in. */
   language: v.optional(v.picklist(STATUS_LANGUAGES, "must be en or es"), "en"),
+  /**
+   * How an outage pages. `high` rings through Silent until someone acknowledges; `low` sends one quiet alert, for
+   * monitors that go down on a schedule or that nobody needs to wake up for. Slow responses and tests are always low.
+   */
+  urgency: v.optional(v.picklist(SIDETONE_URGENCIES, "must be high or low"), "high"),
 });
 
 const EmailChannel = v.object({
