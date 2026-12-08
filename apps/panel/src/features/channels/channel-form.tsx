@@ -1,6 +1,6 @@
 import { useForm, useStore } from "@tanstack/react-form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChannelInput, NTFY_PRIORITIES, validate, type ChannelDraft, type ChannelType } from "@tiny-uptime/contracts";
+import { ChannelInput, NTFY_PRIORITIES, STATUS_LANGUAGES, validate, type ChannelDraft, type ChannelType } from "@tiny-uptime/contracts";
 import { Button } from "@tiny-uptime/ui/components/button";
 import { Field } from "@tiny-uptime/ui/components/field";
 import { Input } from "@tiny-uptime/ui/components/input";
@@ -13,7 +13,10 @@ import { CHANNEL_FIELDS, CHANNEL_TYPE_OPTIONS, type SettingField } from "./chann
 import { fieldMessage } from "../../lib/forms";
 
 /** Every setting is text in the form; only the chosen type's are sent. */
-type Values = { type: ChannelType; name: string; priority: string } & Record<Exclude<SettingField, "priority">, string>;
+type Values = { type: ChannelType; name: string; priority: string; language: string } & Record<
+  Exclude<SettingField, "priority" | "language">,
+  string
+>;
 
 const INITIAL: Values = {
   type: "slack",
@@ -22,6 +25,7 @@ const INITIAL: Values = {
   topic: "",
   token: "",
   priority: "3",
+  language: "en",
   secret: "",
   botToken: "",
   chatId: "",
@@ -34,6 +38,8 @@ const PRIORITIES = NTFY_PRIORITIES.map((p) => ({
   label: { 1: "1 · Min", 2: "2 · Low", 3: "3 · Default", 4: "4 · High", 5: "5 · Urgent" }[p],
 }));
 
+const LANGUAGES = STATUS_LANGUAGES.map((l) => ({ value: l, label: { en: "English", es: "Español" }[l] }));
+
 function toDraft(v: Values): ChannelDraft {
   const pick = Object.fromEntries(CHANNEL_FIELDS[v.type].map((f) => [f.name, v[f.name]]).filter(([, value]) => value !== ""));
   return {
@@ -41,6 +47,7 @@ function toDraft(v: Values): ChannelDraft {
     name: v.name,
     ...pick,
     ...(v.type === "ntfy" ? { priority: Number(v.priority) } : {}),
+    ...(v.type === "sidetone" ? { language: v.language } : {}),
   } as ChannelDraft;
 }
 
@@ -133,6 +140,15 @@ export function ChannelForm({ onDone }: { onDone: () => void }) {
           {(field) => (
             <Field label="Priority" error={errors.priority}>
               <Select label="Priority" value={field.state.value} onValueChange={(v) => field.handleChange(v)} options={PRIORITIES} />
+            </Field>
+          )}
+        </form.Field>
+      ) : null}
+      {type === "sidetone" ? (
+        <form.Field name="language">
+          {(field) => (
+            <Field label="Language" description="The language alerts are written in." error={errors.language}>
+              <Select label="Language" value={field.state.value} onValueChange={(v) => field.handleChange(v)} options={LANGUAGES} />
             </Field>
           )}
         </form.Field>

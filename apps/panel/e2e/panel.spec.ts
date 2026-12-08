@@ -269,9 +269,20 @@ test("alert channels of other types can be added, and show no secrets", async ({
   await page.getByRole("button", { name: "Add channel" }).click();
   await expect(page.getByText("ntfy · ntfy.example.com/••••••••")).toBeVisible();
 
+  await page.getByRole("button", { name: "New channel" }).click();
+  await page.getByRole("combobox", { name: "Send alerts to" }).click();
+  await page.getByRole("option", { name: "Sidetone (iPhone on-call)" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("On call");
+  await page.getByLabel("Webhook URL").fill("https://sidetone.page/hooks/whk_hiddenSidetoneToken");
+  await page.getByRole("combobox", { name: "Language" }).click();
+  await page.getByRole("option", { name: "Español" }).click();
+  await page.getByRole("button", { name: "Add channel" }).click();
+  await expect(page.getByText("Sidetone (iPhone on-call) · sidetone.page/hooks/••••••••")).toBeVisible();
+
   const listed = await (await request.get("/api/v1/channels", { headers: key })).text();
   expect(listed).not.toContain("AAEhBP0av18ZZ");
   expect(listed).not.toContain("hidden-topic");
+  expect(listed).not.toContain("hiddenSidetoneToken");
   await expectAccessible(page);
 });
 

@@ -56,6 +56,7 @@ Each workspace is a Durable Object with its own SQLite database. It stores the m
 - [x] Declared incidents for things no monitor sees, such as a slow payment provider
 - [x] Maintenance windows, one-off or recurring, that silence alerts
 - [x] Slack, Discord, Microsoft Teams, Telegram, ntfy, Lark / Feishu, PagerDuty, email and webhooks, with retries
+- [x] [Sidetone](https://sidetone.page) on-call paging: outages ring an iPhone through Silent until someone acknowledges, and the recovery resolves the page; alerts in English or Spanish
 - [x] Each alert links to its incident in the panel
 - [x] Reminders while nobody acknowledges an incident, and escalation to other channels
 

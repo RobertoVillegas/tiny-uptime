@@ -52,6 +52,10 @@ export function channelTarget(channel: Channel): { host: string; target: string 
       return { host: "api.telegram.org", target: `chat ${channel.chatId}` };
     case "pagerduty":
       return { host: "events.pagerduty.com", target: `routing key ${MASK}${channel.routingKey.slice(-4)}` };
+    case "sidetone": {
+      const host = new URL(channel.url).host;
+      return { host, target: `${host}/hooks/${MASK}` };
+    }
     case "email":
       return { host: channel.to.slice(channel.to.lastIndexOf("@") + 1), target: channel.to };
   }
