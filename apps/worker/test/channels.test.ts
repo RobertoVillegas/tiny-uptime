@@ -120,6 +120,7 @@ describe("channel settings", () => {
     expect(await field({ type: "sidetone", url: "https://sidetone.page/dashboard" })).toBe("url");
     expect(await field({ type: "sidetone", url: "http://sidetone.page/hooks/whk_x" })).toBe("url");
     expect(await field({ type: "sidetone", url: SIDETONE_URL, language: "fr" })).toBe("language");
+    expect(await field({ type: "sidetone", url: SIDETONE_URL, urgency: "critical" })).toBe("urgency");
   });
 
   it("reads webhook rows stored before other channel types existed", async () => {
@@ -401,13 +402,25 @@ describe("Sidetone", () => {
     ]);
   });
 
-  it("pages slow responses as low, words alerts in English by default, and reports a refused page", async () => {
-    const base = { id: "c", name: "c", enabled: true, createdAt: 0, type: "sidetone" as const, url: SIDETONE_URL };
+  it("pages slow responses and low channels as low, words alerts in English by default, and reports a refused page", async () => {
+    const base = {
+      id: "c",
+      name: "c",
+      enabled: true,
+      createdAt: 0,
+      type: "sidetone" as const,
+      url: SIDETONE_URL,
+      urgency: "high" as const,
+    };
     await sendSidetone({ ...base, language: "en" }, { ...event("Site", "slower than 500 ms"), slow: true });
     expect(sent.at(-1)!.body).toMatchObject({ title: "🟡 Site is responding slowly", urgency: "low" });
     await sendSidetone({ ...base, language: "en" }, { ...event("x".repeat(200)), kind: "reminder", count: 2 });
     expect(sent.at(-1)!.body).toMatchObject({ urgency: "high", dedupKey: "inc1" });
     expect(sent.at(-1)!.body.title).toHaveLength(80);
+    await sendSidetone({ ...base, language: "en", urgency: "low" }, event("Night job"));
+    expect(sent.at(-1)!.body).toMatchObject({ title: "🔴 Night job is down", urgency: "low" });
+    await sendSidetone({ ...base, language: "en", urgency: "high" }, event("Site"));
+    expect(sent.at(-1)!.body.urgency).toBe("high");
 
     receivers[SIDETONE_URL] = () => Response.json({ ok: false, error: "Unknown webhook" }, { status: 404 });
     const refused = await sendSidetone({ ...base, language: "en" }, event("Site"));

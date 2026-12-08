@@ -276,6 +276,8 @@ test("alert channels of other types can be added, and show no secrets", async ({
   await page.getByLabel("Webhook URL").fill("https://sidetone.page/hooks/whk_hiddenSidetoneToken");
   await page.getByRole("combobox", { name: "Language" }).click();
   await page.getByRole("option", { name: "Español" }).click();
+  await page.getByRole("combobox", { name: "Outages" }).click();
+  await page.getByRole("option", { name: "Low · one quiet alert" }).click();
   await page.getByRole("button", { name: "Add channel" }).click();
   await expect(page.getByText("Sidetone (iPhone on-call) · sidetone.page/hooks/••••••••")).toBeVisible();
 
