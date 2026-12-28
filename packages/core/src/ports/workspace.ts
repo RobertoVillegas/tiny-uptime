@@ -33,6 +33,8 @@ export interface IncidentRepository {
   recordReminder(id: string, at: number): void;
   markEscalated(id: string, at: number): void;
   list(query: { limit: number; monitorId?: string }): IncidentListing[];
+  /** The newest incidents, for public pages. */
+  latest(): Incident[];
   deleteForMonitor(monitorId: string): void;
   purgeResolvedBefore(cutoff: number): void;
 }
@@ -61,6 +63,8 @@ export interface HistoryRepository {
     monitorIds: string[],
     since: number,
   ): { monitorId: string; hour: number; checks: number; ok: number; latencySum: number; latencyCount: number }[];
+  /** Stores finished days compactly, so long ranges stay cheap to read. */
+  packFinishedDays(monitorIds: string[], now: number): void;
   deleteForMonitor(monitorId: string): void;
   purgeBefore(cutoff: number): void;
 }

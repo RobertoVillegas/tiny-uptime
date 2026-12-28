@@ -14,6 +14,8 @@ type Row = {
 
 const DAY = 24 * HOUR;
 
+/** Hour of the day (UTC), checks, passes, latency sum and latency count. */
+type PackedHour = [number, number, number, number, number];
 type HourlySum = ReturnType<HistoryRepository["hourlyFor"]>[number];
 
 /**
@@ -72,13 +74,13 @@ export class SqliteHistory implements HistoryRepository {
 
   /**
    * Hours that ended no longer change, so each is read once and kept in memory; later calls read
-   * only the current hour. Without this, every view of a 90-day page would read 2,160 rows per monitor.
+   * only the current hour. After a restart, packed days bring them back at one row per day instead of 24.
    */
   hourlyFor(monitorIds: string[], since: number): HourlySum[] {
     const open = Math.floor(Date.now() / HOUR) * HOUR;
     return monitorIds.flatMap((id) => [
       ...this.closedHours(id, since, open).filter((p) => p.hour >= since),
-      ...this.readHours(id, Math.max(since, open), Number.MAX_SAFE_INTEGER),
+      ...this.readRollup(id, Math.max(since, open), Number.MAX_SAFE_INTEGER),
     ]);
   }
 
@@ -98,7 +100,34 @@ export class SqliteHistory implements HistoryRepository {
     return kept.points;
   }
 
+  /** The hours in [from, to): packed days first, then the rollup from where they end. */
   private readHours(monitorId: string, from: number, to: number): HourlySum[] {
+    const days = this.sql
+      .exec<{ day: number; hours: string }>(
+        "SELECT day, hours FROM rollup_packed WHERE monitor_id = ? AND day >= ? AND day < ? ORDER BY day",
+        monitorId,
+        Math.floor(from / DAY) * DAY,
+        to,
+      )
+      .toArray();
+    const packed = days
+      .flatMap(({ day, hours }) =>
+        (JSON.parse(hours) as PackedHour[]).map(([hour, checks, ok, latencySum, latencyCount]) => ({
+          monitorId,
+          hour: day + hour * HOUR,
+          checks,
+          ok,
+          latencySum,
+          latencyCount,
+        })),
+      )
+      .filter((p) => p.hour >= from && p.hour < to);
+    const last = days.at(-1);
+    return [...packed, ...this.readRollup(monitorId, last ? Math.max(from, last.day + DAY) : from, to)];
+  }
+
+  private readRollup(monitorId: string, from: number, to: number): HourlySum[] {
+    if (from >= to) return [];
     return this.sql
       .exec<Pick<Row, "hour" | "checks" | "ok" | "ms_sum" | "ms_count">>(
         "SELECT hour, checks, ok, ms_sum, ms_count FROM rollup WHERE monitor_id = ? AND hour >= ? AND hour < ? ORDER BY hour",
@@ -108,6 +137,29 @@ export class SqliteHistory implements HistoryRepository {
       )
       .toArray()
       .map((r) => ({ monitorId, hour: r.hour, checks: r.checks, ok: r.ok, latencySum: r.ms_sum, latencyCount: r.ms_count }));
+  }
+
+  /**
+   * Packs each monitor's finished days, picking up after the last one packed. A day waits an hour
+   * after its end, since a slow round of checks can still record into it.
+   */
+  packFinishedDays(monitorIds: string[], now: number): void {
+    const today = Math.floor((now - HOUR) / DAY) * DAY;
+    for (const id of monitorIds) {
+      const last = this.sql
+        .exec<{ day: number }>("SELECT day FROM rollup_packed WHERE monitor_id = ? ORDER BY day DESC LIMIT 1", id)
+        .toArray()[0]?.day;
+      const days = new Map<number, PackedHour[]>();
+      for (const p of this.readRollup(id, last === undefined ? 0 : last + DAY, today)) {
+        const day = Math.floor(p.hour / DAY) * DAY;
+        const hours = days.get(day) ?? [];
+        hours.push([(p.hour - day) / HOUR, p.checks, p.ok, p.latencySum, p.latencyCount]);
+        days.set(day, hours);
+      }
+      for (const [day, hours] of days) {
+        this.sql.exec("INSERT INTO rollup_packed (monitor_id, day, hours) VALUES (?, ?, ?)", id, day, JSON.stringify(hours));
+      }
+    }
   }
 
   hourly(monitorId: string, since: number): HourlyPoint[] {
@@ -135,6 +187,7 @@ export class SqliteHistory implements HistoryRepository {
     this.closed.delete(monitorId);
     this.sql.exec("DELETE FROM rollup WHERE monitor_id = ?", monitorId);
     this.sql.exec("DELETE FROM rollup_daily WHERE monitor_id = ?", monitorId);
+    this.sql.exec("DELETE FROM rollup_packed WHERE monitor_id = ?", monitorId);
   }
 
   /** Names the monitors so each table is searched by its key instead of scanned. */
@@ -142,6 +195,7 @@ export class SqliteHistory implements HistoryRepository {
     this.closed.clear();
     this.sql.exec("DELETE FROM rollup WHERE monitor_id IN (SELECT id FROM monitor) AND hour < ?", cutoff);
     this.sql.exec("DELETE FROM rollup_daily WHERE monitor_id IN (SELECT id FROM monitor) AND day < ?", cutoff);
+    this.sql.exec("DELETE FROM rollup_packed WHERE monitor_id IN (SELECT id FROM monitor) AND day < ?", cutoff);
   }
 }
 

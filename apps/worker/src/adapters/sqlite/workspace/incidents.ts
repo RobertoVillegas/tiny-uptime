@@ -19,9 +19,13 @@ type Row = {
 };
 
 export class SqliteIncidents implements IncidentRepository {
+  /** What `latest` returned, until any incident changes. */
+  private newest: Incident[] | null = null;
+
   constructor(private readonly sql: SqlStorage) {}
 
   insert(i: Incident): void {
+    this.newest = null;
     this.sql.exec(
       `INSERT INTO incident (id, monitor_id, kind, started_at, resolved_at, cause, acknowledged_at, acknowledged_by, notified, reminders, last_reminder_at, escalated_at, declared, affects)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -48,6 +52,7 @@ export class SqliteIncidents implements IncidentRepository {
   }
 
   resolve(id: string, at: number): void {
+    this.newest = null;
     this.sql.exec("UPDATE incident SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL", at, id);
   }
 
@@ -56,14 +61,17 @@ export class SqliteIncidents implements IncidentRepository {
   }
 
   acknowledge(id: string, at: number, by: string): void {
+    this.newest = null;
     this.sql.exec("UPDATE incident SET acknowledged_at = ?, acknowledged_by = ? WHERE id = ? AND acknowledged_at IS NULL", at, by, id);
   }
 
   recordReminder(id: string, at: number): void {
+    this.newest = null;
     this.sql.exec("UPDATE incident SET reminders = reminders + 1, last_reminder_at = ? WHERE id = ?", at, id);
   }
 
   markEscalated(id: string, at: number): void {
+    this.newest = null;
     this.sql.exec("UPDATE incident SET escalated_at = ? WHERE id = ?", at, id);
   }
 
@@ -79,11 +87,18 @@ export class SqliteIncidents implements IncidentRepository {
       .map((row) => ({ ...toIncident(row), monitorName: row.name }));
   }
 
+  latest(): Incident[] {
+    this.newest ??= this.sql.exec<Row>("SELECT * FROM incident ORDER BY started_at DESC LIMIT 200").toArray().map(toIncident);
+    return this.newest;
+  }
+
   deleteForMonitor(monitorId: string): void {
+    this.newest = null;
     this.sql.exec("DELETE FROM incident WHERE monitor_id = ?", monitorId);
   }
 
   purgeResolvedBefore(cutoff: number): void {
+    this.newest = null;
     this.sql.exec("DELETE FROM incident WHERE resolved_at IS NOT NULL AND resolved_at < ?", cutoff);
   }
 }

@@ -106,6 +106,35 @@ describe("rows read", () => {
     expect(crawl / 40).toBeLessThan(100);
   });
 
+  it("reads one row per finished day after a restart, with the same bars as before packing", async () => {
+    const s = await seeded();
+    const views = [{ days: 90 }, { days: 7 }, { days: 45, utc: true }] as const;
+    const bars = (ws: Workspace) => views.map((v) => ws.publicPage(s.pageId, v)!.groups[0]!.components.map((c) => c.days));
+    const before = await runInDurableObject(stub(s.id), (ws: Workspace) => bars(ws));
+    await runInDurableObject(stub(s.id), async (ws: Workspace, state) => {
+      state.storage.sql.exec("UPDATE monitor SET next_at = ?", Date.now() + HOUR);
+      await ws.alarm();
+    });
+
+    /** A new instance over the same database, as after a restart. */
+    const restarted = await runInDurableObject(stub(s.id), (ws: Workspace, state) => {
+      const fresh = new (ws.constructor as new (ctx: DurableObjectState, env: Env) => Workspace)(state, env);
+      const exec = state.storage.sql.exec.bind(state.storage.sql);
+      const cursors: { rowsRead: number }[] = [];
+      const spy = vi.spyOn(state.storage.sql, "exec").mockImplementation(((query: string, ...params: SqlStorageValue[]) => {
+        const cursor = exec(query, ...params);
+        cursors.push(cursor);
+        return cursor;
+      }) as typeof state.storage.sql.exec);
+      const after = bars(fresh);
+      spy.mockRestore();
+      return { after, read: cursors.reduce((n, c) => n + c.rowsRead, 0) };
+    });
+    expect(restarted.after).toEqual(before);
+    // A tenth of the 10,080 hourly rows is generous: finished days, today's hours and the page itself.
+    expect(restarted.read).toBeLessThan((SHOWN * DAYS * 24) / 10);
+  });
+
   it("answers a repeated view from memory for five minutes", async () => {
     const s = await seeded();
     await rowsRead(s.id, (ws) => ws.publicPage(s.pageId, { days: 7 }));
@@ -174,7 +203,13 @@ describe("rows read", () => {
     });
     expect(await count()).toBe(1);
     const read = await rowsRead(s.id, (ws) => ws.alarm());
-    expect(read).toBeLessThan(MONITORS * 30);
+    // The first cleanup packs the whole history once; the next ones only the day that ended.
+    expect(read).toBeGreaterThan(MONITORS * (DAYS - 2) * 24);
+    const daily = await rowsRead(s.id, (ws) => {
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 25 * HOUR);
+      return ws.alarm();
+    });
+    expect(daily).toBeLessThan(MONITORS * 100);
     expect(await count()).toBe(0);
   });
 });
