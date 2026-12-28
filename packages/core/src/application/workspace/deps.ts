@@ -11,7 +11,6 @@ import type {
   MaintenanceRepository,
   MonitorRepository,
   Notifier,
-  PublicPageCache,
   Scheduler,
   StatusPageRepository,
   WorkspaceInfoRepository,
@@ -34,6 +33,5 @@ export type WorkspaceDeps = {
   checker: Checker;
   regions: RegionalChecker;
   notifier: Notifier;
-  publicPages: PublicPageCache;
   scheduler: Scheduler;
 };

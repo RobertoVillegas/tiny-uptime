@@ -2,12 +2,15 @@ import { Result } from "better-result";
 import { afterCheck, afterHeartbeat, afterMissedHeartbeat, type CheckOutcome } from "../../domain/monitor/health";
 import { Conflict, NotFound } from "../../errors";
 import type { Monitor } from "../../domain/monitor/monitor";
+import { heartbeatDeadline } from "../../domain/monitor/schedule";
 import { voteOnRegions } from "../../domain/monitor/regions";
 import { applyHealthUpdate } from "./health";
 import type { WorkspaceDeps } from "./deps";
 
 /** Checks run side by side in batches, within Workers' limit of six open connections. */
 const CONCURRENCY = 6;
+/** The alarm wakes within seconds of a deadline; later than this, the workspace itself was not running. */
+const ASLEEP_AFTER_MS = 5 * 60_000;
 
 export async function runDueChecks(d: WorkspaceDeps): Promise<void> {
   const now = d.clock.now();
@@ -24,6 +27,11 @@ export async function runDueChecks(d: WorkspaceDeps): Promise<void> {
   for (const before of due.filter((m) => m.type === "heartbeat")) {
     const monitor = stillCurrent(d, before);
     if (monitor && monitor.state.nextCheckAt !== null && monitor.state.nextCheckAt <= now) {
+      if (now - monitor.state.nextCheckAt > ASLEEP_AFTER_MS) {
+        // Pings sent meanwhile were lost, so silence proves nothing: wait for a full deadline again.
+        d.monitors.save({ ...monitor, state: { ...monitor.state, nextCheckAt: heartbeatDeadline(monitor, now) } });
+        continue;
+      }
       await applyHealthUpdate(d, monitor, afterMissedHeartbeat(monitor, now), now);
     }
   }

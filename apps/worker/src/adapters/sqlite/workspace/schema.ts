@@ -152,13 +152,16 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE incident ADD COLUMN declared INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE incident ADD COLUMN affects TEXT;
   `,
-  // 7: finished days of the hourly rollup, packed into one row each. The rollup keeps its rows.
+  // 7: finished days of the hourly rollup, packed into a row per month; `packed_to` is where they end.
+  // The rollup keeps its rows. Forgetting the last cleanup makes the next alarm pack what there is.
   `
   CREATE TABLE IF NOT EXISTS rollup_packed (
     monitor_id TEXT NOT NULL,
-    day INTEGER NOT NULL,
+    month INTEGER NOT NULL,
+    packed_to INTEGER NOT NULL,
     hours TEXT NOT NULL,
-    PRIMARY KEY (monitor_id, day)
+    PRIMARY KEY (monitor_id, month)
   ) WITHOUT ROWID;
+  DELETE FROM meta WHERE key = 'cleanup_at';
   `,
 ];

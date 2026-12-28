@@ -1,8 +1,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env as runtimeEnv, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PublicStatusPage } from "@tiny-uptime/contracts";
+import type { PublicStatusPage, PublicView } from "@tiny-uptime/contracts";
 import type { Env } from "../src/runtime/env";
+import worker from "../src/runtime/worker";
 import type { Workspace } from "../src/runtime/workspace-object";
 
 /** The free plan stops every check once 5,000,000 rows are read in a day, so reads are counted here. */
@@ -36,7 +37,10 @@ async function call(method: string, path: string, key: string, body?: unknown) {
 
 const stub = (id: string) => env.WORKSPACE.get(env.WORKSPACE.idFromName(id));
 
-/** Runs `work` inside the object and adds up the rows its queries read. */
+/**
+ * Runs `work` on a new instance over the same database and adds up the rows its queries read. The real
+ * object hibernates after about ten idle seconds, so nothing it kept in memory may be counted on.
+ */
 function rowsRead(id: string, work: (ws: Workspace) => unknown): Promise<number> {
   return runInDurableObject(stub(id), async (ws: Workspace, state) => {
     const { sql } = state.storage;
@@ -47,11 +51,24 @@ function rowsRead(id: string, work: (ws: Workspace) => unknown): Promise<number>
       cursors.push(cursor);
       return cursor;
     }) as typeof sql.exec);
-    await work(ws);
+    await work(new (ws.constructor as new (ctx: DurableObjectState, env: Env) => Workspace)(state, env));
     spy.mockRestore();
     return cursors.reduce((n, c) => n + c.rowsRead, 0);
   });
 }
+
+const view = (ws: Workspace, pageId: string, v: PublicView = {}): PublicStatusPage => {
+  const page = ws.publicPage(pageId, v);
+  if (!page || page === "reserved") throw new Error(`no page: ${page}`);
+  return page;
+};
+
+/** Runs the alarm with no check due, for the daily packing alone. */
+const pack = (id: string) =>
+  runInDurableObject(stub(id), async (ws: Workspace, state) => {
+    state.storage.sql.exec("UPDATE monitor SET next_at = ?", Date.now() + HOUR);
+    await ws.alarm();
+  });
 
 /** A workspace with two months of hourly history and a page showing some of its monitors. */
 async function seeded() {
@@ -89,90 +106,102 @@ async function seeded() {
   return { id: ws.id as string, key: ws.apiKey as string, pageId: page.id as string, slug, ids };
 }
 
-const checksOf = (p: PublicStatusPage | null) => p!.groups[0]!.components[0]!.days.reduce((n, d) => n + d.checks, 0);
+const get = (path: string) => exports.default.fetch(`${BASE}${path}`, { redirect: "manual" });
+const checksOf = (p: PublicStatusPage) => p.groups[0]!.components[0]!.days.reduce((n, d) => n + d.checks, 0);
+const barsOf = (p: PublicStatusPage) => p.groups[0]!.components.map((c) => c.days);
 
 describe("rows read", () => {
-  it("reads finished hours once, however many bars a crawler opens", async () => {
+  it("stays low for a crawler opening every bar, waking a hibernated object each time", async () => {
     const s = await seeded();
-    const first = await rowsRead(s.id, (ws) => ws.publicPage(s.pageId, { days: 90 }));
-    expect(first).toBeGreaterThan(SHOWN * DAYS * 24 * 0.9);
-
-    const crawl = await rowsRead(s.id, (ws) => {
-      for (let i = 0; i < 40; i++) {
-        const bar = new Date(Date.now() - i * 24 * HOUR).toISOString().slice(0, 10);
-        expect(checksOf(ws.publicPage(s.pageId, { days: 90, bar }))).toBe(DAYS * 24);
-      }
-    });
-    expect(crawl / 40).toBeLessThan(100);
+    await pack(s.id);
+    const reads: number[] = [];
+    for (let i = 0; i < 40; i++) {
+      const bar = new Date(Date.now() - i * 24 * HOUR).toISOString().slice(0, 10);
+      reads.push(await rowsRead(s.id, (ws) => expect(checksOf(view(ws, s.pageId, { days: 90, bar }))).toBe(DAYS * 24)));
+    }
+    // The hourly rows alone are 10,080; what is left is the hours since midnight, twice with a bar open.
+    expect(Math.max(...reads)).toBeLessThan(800);
   });
 
-  it("reads one row per finished day after a restart, with the same bars as before packing", async () => {
+  it("draws the same bars once history is packed, day after day and across months", async () => {
     const s = await seeded();
-    const views = [{ days: 90 }, { days: 7 }, { days: 45, utc: true }] as const;
-    const bars = (ws: Workspace) => views.map((v) => ws.publicPage(s.pageId, v)!.groups[0]!.components.map((c) => c.days));
-    const before = await runInDurableObject(stub(s.id), (ws: Workspace) => bars(ws));
-    await runInDurableObject(stub(s.id), async (ws: Workspace, state) => {
-      state.storage.sql.exec("UPDATE monitor SET next_at = ?", Date.now() + HOUR);
-      await ws.alarm();
-    });
+    const views = [{ days: 90 }, { days: 7 }, { days: 45, utc: true }, { days: 1 }] as const;
+    const all = () => runInDurableObject(stub(s.id), (ws: Workspace) => views.map((v) => barsOf(view(ws, s.pageId, v))));
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const before = await all();
+    await pack(s.id);
+    expect(await all()).toEqual(before);
 
-    /** A new instance over the same database, as after a restart. */
-    const restarted = await runInDurableObject(stub(s.id), (ws: Workspace, state) => {
-      const fresh = new (ws.constructor as new (ctx: DurableObjectState, env: Env) => Workspace)(state, env);
-      const exec = state.storage.sql.exec.bind(state.storage.sql);
-      const cursors: { rowsRead: number }[] = [];
-      const spy = vi.spyOn(state.storage.sql, "exec").mockImplementation(((query: string, ...params: SqlStorageValue[]) => {
-        const cursor = exec(query, ...params);
-        cursors.push(cursor);
-        return cursor;
-      }) as typeof state.storage.sql.exec);
-      const after = bars(fresh);
-      spy.mockRestore();
-      return { after, read: cursors.reduce((n, c) => n + c.rowsRead, 0) };
+    for (let day = 1; day <= 35; day++) {
+      const now = start + day * 24 * HOUR;
+      clock.mockReturnValue(now);
+      await runInDurableObject(stub(s.id), (_: Workspace, state) => {
+        state.storage.sql.exec(
+          "INSERT INTO rollup (monitor_id, hour, checks, ok, ms_sum, ms_count) VALUES (?, ?, 2, 1, 50, 1)",
+          s.ids[0],
+          Math.floor(now / HOUR) * HOUR - 3 * HOUR,
+        );
+      });
+      await pack(s.id);
+    }
+    const packed = await all();
+    await runInDurableObject(stub(s.id), (_: Workspace, state) => {
+      const months = state.storage.sql
+        .exec<{ n: number }>("SELECT count(*) AS n FROM rollup_packed WHERE monitor_id = ?", s.ids[0])
+        .one().n;
+      expect(months).toBeLessThanOrEqual(5);
+      state.storage.sql.exec("DELETE FROM rollup_packed");
     });
-    expect(restarted.after).toEqual(before);
-    // A tenth of the 10,080 hourly rows is generous: finished days, today's hours and the page itself.
-    expect(restarted.read).toBeLessThan((SHOWN * DAYS * 24) / 10);
+    expect(packed).toEqual(await all());
   });
 
-  it("answers a repeated view from memory for five minutes", async () => {
+  it("keeps the rest of the day's rows for checks when they run low", async () => {
     const s = await seeded();
-    await rowsRead(s.id, (ws) => ws.publicPage(s.pageId, { days: 7 }));
-    expect(await rowsRead(s.id, (ws) => ws.publicPage(s.pageId, { days: 7 }))).toBe(0);
-    const later = Date.now() + 5 * 60_000 + 1;
-    vi.spyOn(Date, "now").mockReturnValue(later);
-    expect(await rowsRead(s.id, (ws) => ws.publicPage(s.pageId, { days: 7 }))).toBeGreaterThan(0);
-  });
+    const spend = (rows: number) =>
+      runInDurableObject(stub(s.id), (_: Workspace, state) => {
+        const today = Math.floor(Date.now() / (24 * HOUR));
+        state.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('rows_read', ?)", `${today}:${rows}`);
+      });
+    const spent = () =>
+      runInDurableObject(stub(s.id), (_: Workspace, state) =>
+        Number(state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'rows_read'").one().value.split(":")[1]),
+      );
 
-  it("shows an outage and an edit at once, despite the kept page", async () => {
-    const s = await seeded();
-    const read = async () => (await exports.default.fetch(`${BASE}/api/public/${s.slug}`)).json<PublicStatusPage>();
-    expect((await read()).overall).toBe("operational");
+    await spend(1000);
+    expect((await get(`/s/${s.slug}?days=90`)).status).toBe(200);
+    expect(await spent()).toBeGreaterThan(1000 + SHOWN * (DAYS - 1) * 24);
+
+    await spend(4_000_000);
+    const refused = await get(`/s/${s.slug}?days=90`);
+    expect([refused.status, refused.headers.get("location")]).toEqual([302, `/s/${s.slug}`]);
+    expect((await get(`/api/public/${s.slug}?days=90`)).status).toBe(503);
+    expect((await get(`/s/${s.slug}`)).status).toBe(200);
     failing = true;
     await runInDurableObject(stub(s.id), (ws: Workspace) => ws.alarm());
-    expect((await read()).overall).toBe("major_outage");
-    await call("POST", "/api/v1/incidents", s.key, { title: "Declared by hand", message: "Looking." });
-    expect((await read()).activeIncidents.map((i) => i.title)).toContain("Declared by hand");
+    expect((await call("GET", "/api/v1/incidents", s.key)).length).toBe(MONITORS);
+
+    // Another day starts from zero.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * HOUR);
+    expect((await get(`/s/${s.slug}?days=90`)).status).toBe(200);
   });
 
-  it("widens the kept range, moves past the hour, and forgets deleted monitors", async () => {
+  it("reuses a public page from Cloudflare's cache, whatever the query string looks like", async () => {
     const s = await seeded();
-    await runInDurableObject(stub(s.id), async (ws: Workspace, state) => {
-      expect(checksOf(ws.publicPage(s.pageId, { days: 1 }))).toBe(24);
-      expect(checksOf(ws.publicPage(s.pageId, { days: 7 }))).toBe(7 * 24);
-      expect(checksOf(ws.publicPage(s.pageId, { days: 90 }))).toBe(DAYS * 24);
-
-      const next = Date.now() + HOUR;
-      state.storage.sql.exec("UPDATE rollup SET checks = 5 WHERE hour = ?", Math.floor((next - HOUR) / HOUR) * HOUR);
-      vi.spyOn(Date, "now").mockReturnValue(next);
-      expect(checksOf(ws.publicPage(s.pageId, { days: 90 }))).toBe(DAYS * 24 + 4);
-    });
-    vi.restoreAllMocks();
-    await exports.default.fetch(
-      new Request(`${BASE}/api/v1/monitors/${s.ids[0]}`, { method: "DELETE", headers: { authorization: `Bearer ${s.key}` } }),
-    );
-    const page = await (await exports.default.fetch(`${BASE}/api/public/${s.slug}?days=90`)).json<PublicStatusPage>();
-    expect(page.groups[0]!.components).toHaveLength(SHOWN - 1);
+    const cached = async (query: string, seconds = "300") => {
+      const res = await worker.fetch(new Request(`${BASE}/api/public/${s.slug}${query}`) as never, {
+        ...env,
+        PUBLIC_CACHE_SECONDS: seconds,
+      });
+      return res.json<PublicStatusPage>();
+    };
+    const first = await cached("?days=7");
+    failing = true;
+    await runInDurableObject(stub(s.id), (ws: Workspace) => ws.alarm());
+    await vi.waitFor(async () => expect((await cached("?days=7")).updatedAt).toBe(first.updatedAt));
+    expect((await cached("?x=1&days=7")).overall).toBe("operational");
+    expect((await cached("?days=7&tz=utc")).overall).toBe("major_outage");
+    expect((await cached("?days=7", "0")).overall).toBe("major_outage");
   });
 
   it("charts the monitors list without scanning the whole history", async () => {
@@ -211,6 +240,45 @@ describe("rows read", () => {
     });
     expect(daily).toBeLessThan(MONITORS * 100);
     expect(await count()).toBe(0);
+  });
+});
+
+describe("an idle wake-up", () => {
+  it("costs little, since it happens thousands of times a day", async () => {
+    const s = await seeded();
+    await pack(s.id);
+    expect(await rowsRead(s.id, (ws) => ws.alarm())).toBeLessThan(MONITORS * 6);
+  });
+});
+
+describe("after running out of a daily limit", () => {
+  it("starts the checks again from the schedule, without calling lost pings an outage", async () => {
+    const s = await seeded();
+    const beat = await call("POST", "/api/v1/monitors", s.key, { type: "heartbeat", name: "Cron", intervalSec: 60 });
+    await exports.default.fetch(beat.heartbeatUrl);
+    const twoHoursAgo = Date.now() - 2 * HOUR;
+    await runInDurableObject(stub(s.id), async (_: Workspace, state) => {
+      state.storage.sql.exec("UPDATE monitor SET next_at = ?", twoHoursAgo);
+      await state.storage.deleteAlarm();
+    });
+
+    await worker.scheduled({} as never, env);
+    await runInDurableObject(stub(s.id), async (ws: Workspace, state) => {
+      const alarm = await state.storage.getAlarm();
+      // Null when it already ran: a past alarm fires at once.
+      if (alarm !== null) expect(alarm).toBeLessThanOrEqual(Date.now());
+      await ws.alarm();
+      expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now());
+    });
+    const after = await call("GET", `/api/v1/monitors/${beat.id}`, s.key);
+    expect(after.status).toBe("up");
+
+    // Silence through a deadline it was awake for is still an outage.
+    await runInDurableObject(stub(s.id), async (ws: Workspace, state) => {
+      state.storage.sql.exec("UPDATE monitor SET next_at = ? WHERE id = ?", Date.now() - 1000, beat.id);
+      await ws.alarm();
+    });
+    expect((await call("GET", `/api/v1/monitors/${beat.id}`, s.key)).status).toBe("down");
   });
 });
 

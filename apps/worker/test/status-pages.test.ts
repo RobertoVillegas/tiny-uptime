@@ -436,8 +436,7 @@ describe("status pages", () => {
     expect(component(after).days.every((d: { checks: number }) => d.checks === 0)).toBe(true);
 
     await tick(ws.id);
-    // The same view is kept for five minutes while nothing changes state, so ask for another one.
-    const fresh = await publicPage(pageSlug, `?days=7&tz=utc`);
+    const fresh = await publicPage(pageSlug, `?days=7`);
     expect(component(fresh).uptime).toBe(1);
     expect(component(fresh).days.at(-1)?.checks).toBe(1);
 

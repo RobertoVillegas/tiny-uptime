@@ -105,7 +105,7 @@ export function resetStatusPageHistory(d: WorkspaceDeps, id: string, reset: bool
  * `view.days` is the range a visitor picked, else the page's default; `view.bar` one bar of it.
  */
 export function publicStatusPage(d: WorkspaceDeps, pageId: string, view: PublicView = {}): PublicStatusPage | null {
-  return cachedPage(d, pageId, view);
+  return builtPage(d, pageId, view);
 }
 
 /**
@@ -113,18 +113,12 @@ export function publicStatusPage(d: WorkspaceDeps, pageId: string, view: PublicV
  * public, in one group. Kept so links made before status pages existed still work.
  */
 export function legacyPublicPage(d: WorkspaceDeps, view: PublicView = {}): PublicStatusPage | null {
-  return cachedPage(d, null, view);
+  return builtPage(d, null, view);
 }
 
-function cachedPage(d: WorkspaceDeps, pageId: string | null, view: PublicView): PublicStatusPage | null {
-  const key = JSON.stringify([pageId, view.days, view.bar, view.utc]);
-  const cached = d.publicPages.get(key);
-  if (cached) return cached;
+function builtPage(d: WorkspaceDeps, pageId: string | null, view: PublicView): PublicStatusPage | null {
   const found = pageWithMonitors(d, pageId);
-  if (!found) return null;
-  const page = buildPublicPage(d, found.page, found.shown, view);
-  d.publicPages.set(key, page);
-  return page;
+  return found && buildPublicPage(d, found.page, found.shown, view);
 }
 
 /** What a status badge says: the overall status of a page (or the legacy page), without reading any history. */

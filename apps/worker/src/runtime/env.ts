@@ -19,6 +19,10 @@ export interface Env {
   EMAIL?: SendEmail;
   /** The verified address email alerts are sent from. */
   EMAIL_FROM?: string;
+  /** Seconds a public page is reused from Cloudflare's cache; 300 unless set, 0 to always rebuild. */
+  PUBLIC_CACHE_SECONDS?: string;
+  /** SQLite rows the plan lets Durable Objects read a day; the free plan's 5,000,000 unless set, 0 for no limit. */
+  DAILY_ROWS_READ?: string;
   /** This server's public address; alerts link to the incident in the panel there. */
   APP_URL?: string;
 }

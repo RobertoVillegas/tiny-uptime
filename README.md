@@ -225,13 +225,19 @@ Measured on Cloudflare: 0–1 ms of CPU per heartbeat, 1–2 ms per status page,
 | ----------------------------------------- | ----------- | ------------------------------------ |
 | Worker requests (shared by the account)   | 100,000     | heartbeats, API calls and page views |
 | Durable Object requests (alarms included) | 100,000     | ~7,000–10,000                        |
-| SQLite rows written                       | 100,000     | ~15,000–30,000                       |
+| SQLite rows written                       | 100,000     | ~25,000–40,000                       |
 | SQLite rows read                          | 5,000,000   | ~200,000–500,000                     |
 | Durable Object duration                   | 13,000 GB-s | under 11,000 even if never idle      |
 
 Writes past the free limit fail instead of being billed. To stay well under it, a check writes three rows (the monitor, its hourly rollup and its daily rollup), and an API key's last use is written at most once an hour.
 
-Reads past the free limit fail too, and that stops the checks until midnight UTC. A public page therefore reads each finished hour of history once and keeps it in memory (after a restart it comes back from one packed row per monitor and day), and a built page is reused for up to five minutes, or until a monitor changes state or someone edits the workspace. `robots.txt` keeps crawlers off the range, time zone and bar links, which are hundreds of URLs of the same data.
+Reads past the free limit fail too, and that stops the checks until midnight UTC. So:
+
+- Finished days of history are packed into one row per monitor and month, and a page reads those plus the last hours.
+- A public page is reused from Cloudflare's cache for five minutes (`PUBLIC_CACHE_SECONDS`), so visitors can see a change that late. Alerts never wait for it. `workers.dev` addresses have no cache.
+- Each workspace counts the rows it reads. From 80% of `DAILY_ROWS_READ` (5,000,000 unless set; `0` on a paid plan) its public pages only answer their default view, and the rest is kept for checks.
+- `robots.txt` keeps crawlers off the range, time zone and bar links, which are hundreds of URLs of the same data.
+- A cron trigger every five minutes restarts the checks of any workspace that lost its alarm.
 
 ## Develop
 

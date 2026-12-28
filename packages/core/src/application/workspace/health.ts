@@ -19,7 +19,6 @@ export async function applyHealthUpdate(d: WorkspaceDeps, monitor: Monitor, upda
     state = applyEvent(d, monitor, state, event, now, alerts);
   }
   d.monitors.save({ ...monitor, state });
-  if (update.events.length > 0 || state.status !== monitor.state.status) d.publicPages.clear();
   for (const send of alerts) await send();
 }
 
