@@ -230,9 +230,7 @@ function buildPublicPage(d: WorkspaceDeps, page: StatusPage, shown: Shown[], vie
   /** A declared incident shows on pages with a monitor it affects, or on every page when it names none. */
   const shows = (i: Incident) => (i.declared ? !i.affects?.length || i.affects.some((id) => names.has(id)) : names.has(i.monitorId));
   // Open incidents always show; finished ones only when they began after a reset.
-  const visible = d.incidents
-    .list({ limit: 200 })
-    .filter((i) => shows(i) && i.notified && (i.resolvedAt === null || i.startedAt >= resetAt));
+  const visible = d.incidents.latest().filter((i) => shows(i) && i.notified && (i.resolvedAt === null || i.startedAt >= resetAt));
   const recent = visible.filter((i) => i.resolvedAt === null || i.resolvedAt >= now - page.incidentDays * DAY);
   const slot = view.bar === undefined ? undefined : slots.find((s) => s.bar === view.bar);
   const inSlot = slot ? visible.filter((i) => slot.to > resetAt && i.startedAt < slot.to && (i.resolvedAt ?? now) > slot.from) : [];
