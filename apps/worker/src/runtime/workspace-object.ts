@@ -17,6 +17,7 @@ import type {
 import { toErrorData, workspace as ws, type Action, type AppError, type Principal } from "@tiny-uptime/core";
 import { checker } from "../adapters/checks/checker";
 import { DurableRegions } from "../adapters/checks/regions";
+import { MemoryPublicPages } from "../adapters/memory/public-page-cache";
 import { createNotifier } from "../adapters/notify/notifier";
 import { SqliteChannels, SqliteDeliveries } from "../adapters/sqlite/workspace/channels";
 import { SqliteHistory } from "../adapters/sqlite/workspace/history";
@@ -56,6 +57,7 @@ export class Workspace extends DurableObject<Env> {
       checker,
       regions: new DurableRegions(env.PROBE),
       notifier: createNotifier(env),
+      publicPages: new MemoryPublicPages(),
       scheduler: new AlarmScheduler(sql, ctx.storage),
     };
   }
@@ -253,6 +255,10 @@ export class Workspace extends DurableObject<Env> {
   ): Promise<Wire<T>> {
     const allowed = ws.authorize(this.d, principal, action);
     if (allowed.isErr()) return { status: "error", error: toErrorData(allowed.error) };
-    return toWire(await useCase());
+    try {
+      return toWire(await useCase());
+    } finally {
+      if (action === "write") this.d.publicPages.clear();
+    }
   }
 }

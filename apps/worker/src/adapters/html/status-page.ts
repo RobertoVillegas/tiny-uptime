@@ -14,7 +14,8 @@ export const REPO_URL = "https://github.com/RobertoVillegas/tiny-uptime";
  * in the page's language. Days follow the page's zone; times of day follow the visitor's when
  * Cloudflare knows it (`viewerZone`), else the page's. A visitor who picks UTC gets both in UTC.
  * `path` is where the range, zone and bar links point; each bar links to the same page with that bar
- * opened, listing the incidents it overlapped.
+ * opened, listing the incidents it overlapped. Those links make hundreds of URLs of the same data,
+ * so crawlers are told not to follow them (see also `robots.txt` in the public routes).
  */
 export function renderStatusPage(
   page: PublicStatusPage,
@@ -28,6 +29,7 @@ export function renderStatusPage(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="nofollow">
 <title>${esc(page.title)}</title>
 <meta name="description" content="${esc(page.description || t.currentStatus(page.title))}">
 ${opts.feedPath ? `<link rel="alternate" type="application/rss+xml" title="${esc(t.feedTitle(page.title))}" href="${esc(opts.feedPath)}">` : ""}
