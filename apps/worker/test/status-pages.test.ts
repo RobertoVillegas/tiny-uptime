@@ -421,7 +421,6 @@ describe("status pages", () => {
       const twoDaysAgo = Date.now() - 2 * 86_400_000;
       state.storage.sql.exec("UPDATE incident SET started_at = ?, resolved_at = ?", twoDaysAgo, twoDaysAgo + 60_000);
       state.storage.sql.exec("UPDATE rollup SET hour = ?", Math.floor(twoDaysAgo / 3_600_000) * 3_600_000);
-      state.storage.sql.exec("UPDATE rollup_daily SET day = ?", Math.floor(twoDaysAgo / 86_400_000) * 86_400_000);
     });
     const before = await publicPage(pageSlug, `?days=7`);
     expect(before.pastIncidents).toHaveLength(1);

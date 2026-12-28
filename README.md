@@ -225,11 +225,11 @@ Measured on Cloudflare: 0–1 ms of CPU per heartbeat, 1–2 ms per status page,
 | ----------------------------------------- | ----------- | ------------------------------------ |
 | Worker requests (shared by the account)   | 100,000     | heartbeats, API calls and page views |
 | Durable Object requests (alarms included) | 100,000     | ~7,000–10,000                        |
-| SQLite rows written                       | 100,000     | ~25,000–40,000                       |
-| SQLite rows read                          | 5,000,000   | ~200,000–500,000                     |
+| SQLite rows written                       | 100,000     | ~25,000–35,000                       |
+| SQLite rows read                          | 5,000,000   | ~250,000–400,000                     |
 | Durable Object duration                   | 13,000 GB-s | under 11,000 even if never idle      |
 
-Writes past the free limit fail instead of being billed. To stay well under it, a check writes three rows (the monitor, its hourly rollup and its daily rollup), and an API key's last use is written at most once an hour.
+Writes past the free limit fail instead of being billed. To stay well under it, a check writes three rows (the monitor, its hourly rollup and the next alarm), and an API key's last use is written at most once an hour.
 
 Reads past the free limit fail too, and that stops the checks until midnight UTC. So:
 
