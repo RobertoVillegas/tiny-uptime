@@ -17,6 +17,9 @@ const PUBLIC_CACHE = "public, max-age=30";
 /** Badges are embedded through image proxies like GitHub's camo, which honour a short max-age. */
 const BADGE_CACHE = "public, max-age=60, s-maxage=60";
 
+/** Crawlers may index a status page, but not each range, zone and bar of it: those are hundreds of URLs. */
+const ROBOTS = "User-agent: *\nDisallow: /*?\nDisallow: /api/\nDisallow: /app/\n";
+
 /**
  * What anyone can reach: status pages (by slug, or at the root of a custom domain), their JSON,
  * feed and badge, and heartbeats.
@@ -24,6 +27,7 @@ const BADGE_CACHE = "public, max-age=60, s-maxage=60";
 export function publicRoutes(router: Router): void {
   router
     .get("/", async (c) => page(c, await resolveRoot(c), "html"))
+    .get("/robots.txt", robots)
     .get("/badge.svg", async (c) => badge(c, await resolveRoot(c)))
     .get("/s/:slug", async (c) => page(c, await resolveSlug(c, c.params.slug!), "html"))
     .get("/s/:slug/rss", async (c) => page(c, await resolveSlug(c, c.params.slug!), "rss"))
@@ -31,6 +35,10 @@ export function publicRoutes(router: Router): void {
     .get("/api/public/:slug", async (c) => page(c, await resolveSlug(c, c.params.slug!), "json"))
     .get("/api/heartbeat/:token", heartbeat)
     .post("/api/heartbeat/:token", heartbeat);
+}
+
+function robots(): Response {
+  return new Response(ROBOTS, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" } });
 }
 
 async function page(c: Ctx, target: PublicTarget | null, format: "html" | "json" | "rss"): Promise<Response> {

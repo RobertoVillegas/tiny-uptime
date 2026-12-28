@@ -1,5 +1,5 @@
 import type { Result } from "better-result";
-import type { Region } from "@tiny-uptime/contracts";
+import type { PublicStatusPage, Region } from "@tiny-uptime/contracts";
 import type { ApiKey } from "../domain/api-key";
 import type { Channel, Delivery } from "../domain/channel";
 import type { AlertEvent, AlertPolicy, Incident } from "../domain/incident";
@@ -138,6 +138,16 @@ export interface RegionalChecker {
 
 export interface Notifier {
   send(channel: Channel, event: AlertEvent): Promise<Result<void, DeliveryFailed>>;
+}
+
+/**
+ * Public pages already built, kept for a few minutes so repeated visits read nothing. Cleared when
+ * a monitor changes state or someone edits the workspace, so a page never announces an outage late.
+ */
+export interface PublicPageCache {
+  get(key: string): PublicStatusPage | null;
+  set(key: string, page: PublicStatusPage): void;
+  clear(): void;
 }
 
 /** Keeps the wake-up alarm on the earliest pending check or delivery. */
