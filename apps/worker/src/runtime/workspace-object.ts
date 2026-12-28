@@ -12,12 +12,12 @@ import type {
   MonitorPatch,
   ResolveIncident,
   StatusPageInput,
+  PublicStatusPage,
   PublicView,
 } from "@tiny-uptime/contracts";
 import { toErrorData, workspace as ws, type Action, type AppError, type Principal } from "@tiny-uptime/core";
 import { checker } from "../adapters/checks/checker";
 import { DurableRegions } from "../adapters/checks/regions";
-import { MemoryPublicPages } from "../adapters/memory/public-page-cache";
 import { createNotifier } from "../adapters/notify/notifier";
 import { SqliteChannels, SqliteDeliveries } from "../adapters/sqlite/workspace/channels";
 import { SqliteHistory } from "../adapters/sqlite/workspace/history";
@@ -25,6 +25,7 @@ import { SqliteIncidents } from "../adapters/sqlite/workspace/incidents";
 import { SqliteMaintenance } from "../adapters/sqlite/workspace/maintenance";
 import { SqliteMonitors } from "../adapters/sqlite/workspace/monitors";
 import { SqliteIncidentUpdates, SqliteStatusPages } from "../adapters/sqlite/workspace/status-pages";
+import { MeteredSql, RowBudget } from "../adapters/sqlite/workspace/row-budget";
 import { AlarmScheduler } from "../adapters/sqlite/workspace/scheduler";
 import { SqliteApiKeys, SqliteWorkspaceInfo } from "../adapters/sqlite/workspace/workspace-info";
 import { cryptoIds, systemClock } from "../adapters/system";
@@ -37,10 +38,13 @@ import { toWire, type Wire } from "./wire";
  */
 export class Workspace extends DurableObject<Env> {
   private readonly d: ws.WorkspaceDeps;
+  private readonly budget: RowBudget;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    const sql = ctx.storage.sql;
+    const meter = new MeteredSql(ctx.storage.sql);
+    const sql = meter.storage;
+    this.budget = new RowBudget(sql, meter, Number(env.DAILY_ROWS_READ ?? 5_000_000));
     this.d = {
       clock: systemClock,
       ids: cryptoIds,
@@ -57,7 +61,6 @@ export class Workspace extends DurableObject<Env> {
       checker,
       regions: new DurableRegions(env.PROBE),
       notifier: createNotifier(env),
-      publicPages: new MemoryPublicPages(),
       scheduler: new AlarmScheduler(sql, ctx.storage),
     };
   }
@@ -72,25 +75,45 @@ export class Workspace extends DurableObject<Env> {
     return (await ws.createApiKey(this.d, name)).key;
   }
 
-  heartbeat(token: string): Promise<boolean> {
-    return ws.recordHeartbeat(this.d, token);
+  async heartbeat(token: string): Promise<boolean> {
+    const known = await ws.recordHeartbeat(this.d, token);
+    if (known) this.budget.save();
+    return known;
   }
 
   publicStatus() {
     return ws.publicStatus(this.d);
   }
 
-  /** A status page by id, or the workspace's legacy page of public monitors when id is null. */
-  publicPage(pageId: string | null, view?: PublicView) {
-    return pageId ? ws.publicStatusPage(this.d, pageId, view) : ws.legacyPublicPage(this.d, view);
+  /**
+   * A status page by id, or the workspace's legacy page of public monitors when id is null. Other
+   * ranges and opened bars are refused once the day's reads run low, to keep the rest for checks.
+   */
+  publicPage(pageId: string | null, view: PublicView = {}): PublicStatusPage | null | "reserved" {
+    if (!this.d.info.get()) return null;
+    if (Object.keys(view).length > 0 && this.budget.reserved()) return "reserved";
+    const page = pageId ? ws.publicStatusPage(this.d, pageId, view) : ws.legacyPublicPage(this.d, view);
+    this.budget.save();
+    return page;
   }
 
   publicBadge(pageId: string | null) {
-    return ws.publicBadge(this.d, pageId);
+    const badge = ws.publicBadge(this.d, pageId);
+    if (badge) this.budget.save();
+    return badge;
   }
 
-  override alarm(): Promise<void> {
-    return ws.onAlarm(this.d);
+  override async alarm(): Promise<void> {
+    await ws.onAlarm(this.d);
+    if (this.d.info.get()) this.budget.save();
+  }
+
+  /**
+   * Called on a schedule. Cloudflare drops an alarm that failed several times in a row, as when the
+   * daily limits run out, and nothing else would start the checks again.
+   */
+  async wake(): Promise<void> {
+    if (this.d.info.get() && (await this.ctx.storage.getAlarm()) === null) await this.d.scheduler.sync();
   }
 
   // ---- API ----
@@ -255,10 +278,8 @@ export class Workspace extends DurableObject<Env> {
   ): Promise<Wire<T>> {
     const allowed = ws.authorize(this.d, principal, action);
     if (allowed.isErr()) return { status: "error", error: toErrorData(allowed.error) };
-    try {
-      return toWire(await useCase());
-    } finally {
-      if (action === "write") this.d.publicPages.clear();
-    }
+    const wire = toWire(await useCase());
+    this.budget.save();
+    return wire;
   }
 }

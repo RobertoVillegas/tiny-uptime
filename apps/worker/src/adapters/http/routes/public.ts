@@ -1,3 +1,4 @@
+import { waitUntil } from "cloudflare:workers";
 import { barOfQuery, HISTORY_RANGES, isOneOf, isTimeZone, SLUG, type PublicStatusPage, type PublicView } from "@tiny-uptime/contracts";
 import { renderStatusBadge } from "../../html/status-badge";
 import { renderStatusFeed } from "../../html/status-feed";
@@ -42,9 +43,16 @@ function robots(): Response {
 }
 
 async function page(c: Ctx, target: PublicTarget | null, format: "html" | "json" | "rss"): Promise<Response> {
-  const status: PublicStatusPage | null = target
-    ? await workspaceStub(c, target.workspaceId).publicPage(target.pageId, format === "rss" ? undefined : viewOf(c.url))
+  const view = format === "rss" ? {} : viewOf(c.url);
+  const status = target
+    ? await cached<PublicStatusPage | "reserved">(c, target, `page/${viewKey(view)}`, () =>
+        workspaceStub(c, target.workspaceId).publicPage(target.pageId, view),
+      )
     : null;
+  if (status === "reserved") {
+    if (format === "html") return new Response(null, { status: 302, headers: { location: c.url.pathname, "cache-control": "no-store" } });
+    return new Response(null, { status: 503, headers: { "retry-after": "3600", "cache-control": "no-store" } });
+  }
   if (!status) return failWith(404, "not_found", "status page not found");
   if (format === "json") return json(200, status, { "cache-control": PUBLIC_CACHE, "access-control-allow-origin": "*" });
   if (format === "rss") {
@@ -71,7 +79,7 @@ async function page(c: Ctx, target: PublicTarget | null, format: "html" | "json"
  * grey "unknown" with a 404, so a stale embed reads as such instead of a broken picture.
  */
 async function badge(c: Ctx, target: PublicTarget | null): Promise<Response> {
-  const status = target ? await workspaceStub(c, target.workspaceId).publicBadge(target.pageId) : null;
+  const status = target ? await cached(c, target, "badge", () => workspaceStub(c, target.workspaceId).publicBadge(target.pageId)) : null;
   return new Response(renderStatusBadge(status, c.url.searchParams.get("label")), {
     status: status ? 200 : 404,
     headers: {
@@ -82,6 +90,29 @@ async function badge(c: Ctx, target: PublicTarget | null): Promise<Response> {
       "access-control-allow-origin": "*",
     },
   });
+}
+
+/** A view as part of a cache address, the same for every query string that asks for it. */
+function viewKey(view: PublicView): string {
+  return encodeURIComponent(JSON.stringify([view.days ?? null, view.bar ?? null, view.utc ?? false]));
+}
+
+/**
+ * What a workspace answered, reused from Cloudflare's cache for a few minutes. The object cannot keep
+ * it: it hibernates between visits. Only the data is shared, since pages are rendered per time zone.
+ * Cloudflare's cache does nothing on `workers.dev`, so there every visit reaches the workspace.
+ */
+async function cached<T>(c: Ctx, target: PublicTarget, name: string, load: () => Promise<T | null>): Promise<T | null> {
+  const seconds = Number(c.env.PUBLIC_CACHE_SECONDS ?? 300);
+  if (!(seconds > 0)) return load();
+  const key = `${c.url.origin}/__cache/v1/${target.workspaceId}/${target.pageId ?? "legacy"}/${name}`;
+  const hit = await caches.default.match(key);
+  if (hit) return hit.json<T>();
+  const value = await load();
+  if (value !== null && value !== "reserved") {
+    waitUntil(caches.default.put(key, Response.json(value, { headers: { "cache-control": `public, max-age=${seconds}` } })));
+  }
+  return value;
 }
 
 /** The page at the root path: the one whose custom domain the request came in on, else `PUBLIC_SLUG`'s. */
@@ -120,8 +151,8 @@ async function resolve(
   lookup: (directory: ReturnType<typeof directoryOf>) => Promise<PublicTarget | null>,
 ): Promise<PublicTarget | null> {
   const now = Date.now();
-  const cached = addresses.get(key);
-  if (cached && cached.until > now) return cached.target;
+  const known = addresses.get(key);
+  if (known && known.until > now) return known.target;
   const target = await lookup(directoryOf(c));
   if (addresses.size > 5000) addresses.clear();
   addresses.set(key, { target, until: now + ADDRESS_CACHE_MS });

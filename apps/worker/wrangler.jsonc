@@ -29,6 +29,8 @@
     { "tag": "v3", "new_sqlite_classes": ["AuthStore"] },
     { "tag": "v4", "new_sqlite_classes": ["Probe"] },
   ],
+  // Restarts the checks if an alarm was lost, as after running out of a daily limit.
+  "triggers": { "crons": ["*/5 * * * *"] },
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "head_sampling_rate": 1, "persist": true, "invocation_logs": true },

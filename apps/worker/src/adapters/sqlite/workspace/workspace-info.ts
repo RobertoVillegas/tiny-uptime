@@ -13,6 +13,8 @@ import { MIGRATIONS } from "./schema";
  * operator initializes the workspace, so a request for a guessed id never writes anything.
  */
 export class SqliteWorkspaceInfo implements WorkspaceInfoRepository {
+  private created = false;
+
   constructor(private readonly sql: SqlStorage) {
     if (this.exists()) this.migrate();
   }
@@ -45,8 +47,10 @@ export class SqliteWorkspaceInfo implements WorkspaceInfoRepository {
     this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('cleanup_at', ?)", String(at));
   }
 
+  /** Asked once per instance: the answer scans every table and index, and a database never goes away. */
   private exists(): boolean {
-    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
+    this.created ||= this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
+    return this.created;
   }
 
   private meta(key: string): string | null {

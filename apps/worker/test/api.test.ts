@@ -55,7 +55,7 @@ function stub(id: string) {
 /** Makes every monitor and delivery due now and runs the alarm handler in place, as if time had passed. */
 async function tick(id: string) {
   await runInDurableObject(stub(id), async (ws: Workspace, state) => {
-    state.storage.sql.exec("UPDATE monitor SET next_at = 1 WHERE next_at IS NOT NULL");
+    state.storage.sql.exec("UPDATE monitor SET next_at = ? WHERE next_at IS NOT NULL", Date.now() - 1000);
     state.storage.sql.exec("UPDATE delivery SET next_at = 1");
     await ws.alarm();
   });

@@ -1,4 +1,5 @@
 import type { HistoryRepository, HourlyPoint } from "@tiny-uptime/core";
+import { first } from "../rows";
 
 const HOUR = 3_600_000;
 type Row = {
@@ -14,7 +15,7 @@ type Row = {
 
 const DAY = 24 * HOUR;
 
-/** Hour of the day (UTC), checks, passes, latency sum and latency count. */
+/** Hour of the month (UTC), checks, passes, latency sum and latency count. */
 type PackedHour = [number, number, number, number, number];
 type HourlySum = ReturnType<HistoryRepository["hourlyFor"]>[number];
 
@@ -29,14 +30,9 @@ const PER_MONITOR = "FROM monitor m CROSS JOIN rollup r ON r.monitor_id = m.id A
  * a check costs two upserts, and a page reads 90 rows per monitor instead of 2,160.
  */
 export class SqliteHistory implements HistoryRepository {
-  /** Each monitor's finished hours in [from, to), oldest first. */
-  private readonly closed = new Map<string, { from: number; to: number; points: HourlySum[] }>();
-
   constructor(private readonly sql: SqlStorage) {}
 
   record(monitorId: string, at: number, sample: { ok: boolean; latencyMs: number | null }): void {
-    // A slow round of checks can record into the hour that just ended.
-    if (at < (this.closed.get(monitorId)?.to ?? 0)) this.closed.delete(monitorId);
     this.sql.exec(
       `INSERT INTO rollup (monitor_id, hour, checks, ok, ms_sum, ms_count, ms_min, ms_max) VALUES (?, ?, 1, ?, ?, ?, ?, ?)
        ON CONFLICT (monitor_id, hour) DO UPDATE SET checks = checks + 1, ok = ok + excluded.ok,
@@ -73,57 +69,33 @@ export class SqliteHistory implements HistoryRepository {
   }
 
   /**
-   * Hours that ended no longer change, so each is read once and kept in memory; later calls read
-   * only the current hour. After a restart, packed days bring them back at one row per day instead of 24.
+   * Long ranges come from the packed months, plus the rollup for the hours after them. Reading only
+   * the rollup would cost 2,160 rows per monitor for 90 days. Nothing is kept in memory: the object
+   * hibernates after about ten idle seconds, and memory goes with it.
    */
   hourlyFor(monitorIds: string[], since: number): HourlySum[] {
-    const open = Math.floor(Date.now() / HOUR) * HOUR;
-    return monitorIds.flatMap((id) => [
-      ...this.closedHours(id, since, open).filter((p) => p.hour >= since),
-      ...this.readRollup(id, Math.max(since, open), Number.MAX_SAFE_INTEGER),
-    ]);
-  }
-
-  /** The hours in [since, open), reading only the ones not kept yet. */
-  private closedHours(monitorId: string, since: number, open: number): HourlySum[] {
-    if (since >= open) return [];
-    const kept = this.closed.get(monitorId) ?? { from: since, to: since, points: [] };
-    if (since < kept.from) {
-      kept.points = [...this.readHours(monitorId, since, kept.from), ...kept.points];
-      kept.from = since;
-    }
-    if (kept.to < open) {
-      kept.points = [...kept.points, ...this.readHours(monitorId, kept.to, open)];
-      kept.to = open;
-    }
-    this.closed.set(monitorId, kept);
-    return kept.points;
-  }
-
-  /** The hours in [from, to): packed days first, then the rollup from where they end. */
-  private readHours(monitorId: string, from: number, to: number): HourlySum[] {
-    const days = this.sql
-      .exec<{ day: number; hours: string }>(
-        "SELECT day, hours FROM rollup_packed WHERE monitor_id = ? AND day >= ? AND day < ? ORDER BY day",
-        monitorId,
-        Math.floor(from / DAY) * DAY,
-        to,
-      )
-      .toArray();
-    const packed = days
-      .flatMap(({ day, hours }) =>
-        (JSON.parse(hours) as PackedHour[]).map(([hour, checks, ok, latencySum, latencyCount]) => ({
-          monitorId,
-          hour: day + hour * HOUR,
-          checks,
-          ok,
-          latencySum,
-          latencyCount,
-        })),
-      )
-      .filter((p) => p.hour >= from && p.hour < to);
-    const last = days.at(-1);
-    return [...packed, ...this.readRollup(monitorId, last ? Math.max(from, last.day + DAY) : from, to)];
+    return monitorIds.flatMap((id) => {
+      const months = this.sql
+        .exec<{ month: number; packed_to: number; hours: string }>(
+          "SELECT month, packed_to, hours FROM rollup_packed WHERE monitor_id = ? AND month >= ? ORDER BY month",
+          id,
+          monthOf(since),
+        )
+        .toArray();
+      const packed = months
+        .flatMap(({ month, hours }) =>
+          (JSON.parse(hours) as PackedHour[]).map(([hour, checks, ok, latencySum, latencyCount]) => ({
+            monitorId: id,
+            hour: month + hour * HOUR,
+            checks,
+            ok,
+            latencySum,
+            latencyCount,
+          })),
+        )
+        .filter((p) => p.hour >= since);
+      return [...packed, ...this.readRollup(id, Math.max(since, months.at(-1)?.packed_to ?? 0), Number.MAX_SAFE_INTEGER)];
+    });
   }
 
   private readRollup(monitorId: string, from: number, to: number): HourlySum[] {
@@ -140,24 +112,33 @@ export class SqliteHistory implements HistoryRepository {
   }
 
   /**
-   * Packs each monitor's finished days, picking up after the last one packed. A day waits an hour
-   * after its end, since a slow round of checks can still record into it.
+   * Adds each monitor's finished days to its months, picking up where the last packing ended. A day
+   * waits an hour after its end, since a slow round of checks can still record into it.
    */
   packFinishedDays(monitorIds: string[], now: number): void {
     const today = Math.floor((now - HOUR) / DAY) * DAY;
     for (const id of monitorIds) {
-      const last = this.sql
-        .exec<{ day: number }>("SELECT day FROM rollup_packed WHERE monitor_id = ? ORDER BY day DESC LIMIT 1", id)
-        .toArray()[0]?.day;
-      const days = new Map<number, PackedHour[]>();
-      for (const p of this.readRollup(id, last === undefined ? 0 : last + DAY, today)) {
-        const day = Math.floor(p.hour / DAY) * DAY;
-        const hours = days.get(day) ?? [];
-        hours.push([(p.hour - day) / HOUR, p.checks, p.ok, p.latencySum, p.latencyCount]);
-        days.set(day, hours);
+      const last = first(
+        this.sql.exec<{ month: number; packed_to: number; hours: string }>(
+          "SELECT month, packed_to, hours FROM rollup_packed WHERE monitor_id = ? ORDER BY month DESC LIMIT 1",
+          id,
+        ),
+      );
+      const months = new Map<number, PackedHour[]>();
+      for (const p of this.readRollup(id, last?.packed_to ?? 0, today)) {
+        const month = monthOf(p.hour);
+        const hours = months.get(month) ?? (month === last?.month ? (JSON.parse(last.hours) as PackedHour[]) : []);
+        hours.push([(p.hour - month) / HOUR, p.checks, p.ok, p.latencySum, p.latencyCount]);
+        months.set(month, hours);
       }
-      for (const [day, hours] of days) {
-        this.sql.exec("INSERT INTO rollup_packed (monitor_id, day, hours) VALUES (?, ?, ?)", id, day, JSON.stringify(hours));
+      for (const [month, hours] of months) {
+        this.sql.exec(
+          "INSERT OR REPLACE INTO rollup_packed (monitor_id, month, packed_to, hours) VALUES (?, ?, ?, ?)",
+          id,
+          month,
+          Math.min(nextMonth(month), today),
+          JSON.stringify(hours),
+        );
       }
     }
   }
@@ -184,7 +165,6 @@ export class SqliteHistory implements HistoryRepository {
   }
 
   deleteForMonitor(monitorId: string): void {
-    this.closed.delete(monitorId);
     this.sql.exec("DELETE FROM rollup WHERE monitor_id = ?", monitorId);
     this.sql.exec("DELETE FROM rollup_daily WHERE monitor_id = ?", monitorId);
     this.sql.exec("DELETE FROM rollup_packed WHERE monitor_id = ?", monitorId);
@@ -192,11 +172,20 @@ export class SqliteHistory implements HistoryRepository {
 
   /** Names the monitors so each table is searched by its key instead of scanned. */
   purgeBefore(cutoff: number): void {
-    this.closed.clear();
     this.sql.exec("DELETE FROM rollup WHERE monitor_id IN (SELECT id FROM monitor) AND hour < ?", cutoff);
     this.sql.exec("DELETE FROM rollup_daily WHERE monitor_id IN (SELECT id FROM monitor) AND day < ?", cutoff);
-    this.sql.exec("DELETE FROM rollup_packed WHERE monitor_id IN (SELECT id FROM monitor) AND day < ?", cutoff);
+    this.sql.exec("DELETE FROM rollup_packed WHERE monitor_id IN (SELECT id FROM monitor) AND packed_to <= ?", cutoff);
   }
+}
+
+/** The first instant of the UTC month containing `ms`. */
+function monthOf(ms: number): number {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth());
+}
+
+function nextMonth(month: number): number {
+  return monthOf(month + 31 * DAY);
 }
 
 function toPoint(row: Row): HourlyPoint {

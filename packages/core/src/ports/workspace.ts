@@ -1,5 +1,5 @@
 import type { Result } from "better-result";
-import type { PublicStatusPage, Region } from "@tiny-uptime/contracts";
+import type { Region } from "@tiny-uptime/contracts";
 import type { ApiKey } from "../domain/api-key";
 import type { Channel, Delivery } from "../domain/channel";
 import type { AlertEvent, AlertPolicy, Incident } from "../domain/incident";
@@ -63,7 +63,7 @@ export interface HistoryRepository {
     monitorIds: string[],
     since: number,
   ): { monitorId: string; hour: number; checks: number; ok: number; latencySum: number; latencyCount: number }[];
-  /** Stores finished days compactly, so long ranges stay cheap to read. */
+  /** Stores finished days compactly, a row per monitor and month, so long ranges stay cheap to read. */
   packFinishedDays(monitorIds: string[], now: number): void;
   deleteForMonitor(monitorId: string): void;
   purgeBefore(cutoff: number): void;
@@ -142,16 +142,6 @@ export interface RegionalChecker {
 
 export interface Notifier {
   send(channel: Channel, event: AlertEvent): Promise<Result<void, DeliveryFailed>>;
-}
-
-/**
- * Public pages already built, kept for a few minutes so repeated visits read nothing. Cleared when
- * a monitor changes state or someone edits the workspace, so a page never announces an outage late.
- */
-export interface PublicPageCache {
-  get(key: string): PublicStatusPage | null;
-  set(key: string, page: PublicStatusPage): void;
-  clear(): void;
 }
 
 /** Keeps the wake-up alarm on the earliest pending check or delivery. */
