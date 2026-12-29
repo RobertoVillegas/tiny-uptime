@@ -32,6 +32,9 @@ import { cryptoIds, systemClock } from "../adapters/system";
 import type { Env } from "./env";
 import { toWire, type Wire } from "./wire";
 
+/** A working alarm fires within seconds; one retried after a failure, within about two minutes. */
+const OVERDUE_MS = 3 * 60_000;
+
 /**
  * One workspace: its own SQLite database and alarm. Every API method checks the caller first,
  * then runs one use case; the Worker turns the result into HTTP.
@@ -109,11 +112,14 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Called on a schedule. Cloudflare drops an alarm that failed several times in a row, as when the
-   * daily limits run out, and nothing else would start the checks again.
+   * Called on a schedule. Cloudflare gives up on an alarm that failed several times in a row, as when
+   * the daily limits run out, and nothing else would start the checks again. Such an alarm may read as
+   * missing or as one still due in the past.
    */
   async wake(): Promise<void> {
-    if (this.d.info.get() && (await this.ctx.storage.getAlarm()) === null) await this.d.scheduler.sync();
+    if (!this.d.info.get()) return;
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm < Date.now() - OVERDUE_MS) await this.d.scheduler.sync();
   }
 
   // ---- API ----

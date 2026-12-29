@@ -282,6 +282,53 @@ describe("after running out of a daily limit", () => {
   });
 });
 
+/**
+ * What production showed on 2026-12-28: the spent alarm still reads as set for the time it was due,
+ * which is also when the most overdue check was due.
+ */
+async function spent(id: string, act: (ws: Workspace) => Promise<unknown>): Promise<number[]> {
+  return runInDurableObject(stub(id), async (ws: Workspace, state) => {
+    const due = Date.now() - 2 * HOUR;
+    state.storage.sql.exec("UPDATE monitor SET next_at = ? WHERE type = 'http'", due);
+    const set: number[] = [];
+    vi.spyOn(state.storage, "getAlarm").mockResolvedValue(due);
+    vi.spyOn(state.storage, "setAlarm").mockImplementation(async (at) => void set.push(Number(at)));
+    await act(ws);
+    vi.mocked(state.storage.getAlarm).mockRestore();
+    vi.mocked(state.storage.setAlarm).mockRestore();
+    return set;
+  });
+}
+
+describe("an alarm that ran out of retries", () => {
+  it("is set again by the schedule", async () => {
+    const s = await seeded();
+    const before = Date.now();
+    const set = await spent(s.id, (ws) => ws.wake());
+    expect(set).toHaveLength(1);
+    expect(set[0]).toBeGreaterThanOrEqual(before);
+  });
+
+  it("is set again by the next heartbeat", async () => {
+    const s = await seeded();
+    const beat = await call("POST", "/api/v1/monitors", s.key, { type: "heartbeat", name: "Cron" });
+    const token = new URL(beat.heartbeatUrl).pathname.split("/").at(-1)!;
+    expect(await spent(s.id, (ws) => ws.heartbeat(token))).toHaveLength(1);
+  });
+
+  it("leaves a working alarm alone", async () => {
+    const s = await seeded();
+    await runInDurableObject(stub(s.id), async (ws: Workspace, state) => {
+      state.storage.sql.exec("UPDATE monitor SET next_at = ?", Date.now() + HOUR);
+      await ws.alarm();
+      const set = vi.spyOn(state.storage, "setAlarm");
+      await ws.wake();
+      expect(set).not.toHaveBeenCalled();
+      set.mockRestore();
+    });
+  });
+});
+
 describe("crawlers", () => {
   it("are kept off the range, zone and bar links", async () => {
     const robots = await exports.default.fetch(`${BASE}/robots.txt`);
