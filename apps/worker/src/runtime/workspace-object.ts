@@ -112,9 +112,9 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Called on a schedule. Cloudflare gives up on an alarm that failed several times in a row, as when
-   * the daily limits run out, and nothing else would start the checks again. Such an alarm may read as
-   * missing or as one still due in the past.
+   * Called on a schedule, to start the checks again when their alarm is missing or long overdue. After
+   * several failures in a row, as when a daily limit runs out, Cloudflare may take minutes to try an
+   * alarm again, and its documentation does not promise that it will.
    */
   async wake(): Promise<void> {
     if (!this.d.info.get()) return;

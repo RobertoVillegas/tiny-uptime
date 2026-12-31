@@ -237,7 +237,7 @@ Reads past the free limit fail too, and that stops the checks until midnight UTC
 - A public page is reused from Cloudflare's cache for five minutes (`PUBLIC_CACHE_SECONDS`), so visitors can see a change that late. Alerts never wait for it. `workers.dev` addresses have no cache.
 - Each workspace counts the rows it reads. From 80% of `DAILY_ROWS_READ` (5,000,000 unless set; `0` on a paid plan) its public pages only answer their default view, and the rest is kept for checks.
 - `robots.txt` keeps crawlers off the range, time zone and bar links, which are hundreds of URLs of the same data.
-- A cron trigger every five minutes restarts the checks of any workspace that lost its alarm.
+- A cron trigger every five minutes restarts the checks of any workspace whose alarm is missing or overdue.
 
 ## Develop
 

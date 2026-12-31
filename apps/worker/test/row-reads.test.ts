@@ -356,10 +356,10 @@ describe("after running out of a daily limit", () => {
 });
 
 /**
- * What production showed on 2026-12-28: the spent alarm still reads as set for the time it was due,
- * which is also when the most overdue check was due.
+ * What production showed on 2026-12-28, once queries worked again: an alarm that had failed for hours
+ * still read as set for the time it was due, which is also when the most overdue check was due.
  */
-async function withSpentAlarm(id: string, act: (ws: Workspace) => Promise<unknown>): Promise<number[]> {
+async function withOverdueAlarm(id: string, act: (ws: Workspace) => Promise<unknown>): Promise<number[]> {
   return runInDurableObject(stub(id), async (ws: Workspace, state) => {
     const due = Date.now() - 2 * HOUR;
     state.storage.sql.exec("UPDATE monitor SET next_at = ? WHERE type = 'http'", due);
@@ -373,11 +373,11 @@ async function withSpentAlarm(id: string, act: (ws: Workspace) => Promise<unknow
   });
 }
 
-describe("an alarm that ran out of retries", () => {
+describe("an overdue alarm that kept failing", () => {
   it("is set again by the schedule", async () => {
     const s = await seeded();
     const before = Date.now();
-    const set = await withSpentAlarm(s.id, (ws) => ws.wake());
+    const set = await withOverdueAlarm(s.id, (ws) => ws.wake());
     expect(set).toHaveLength(1);
     expect(set[0]).toBeGreaterThanOrEqual(before);
   });
@@ -386,7 +386,7 @@ describe("an alarm that ran out of retries", () => {
     const s = await seeded();
     const beat = await call("POST", "/api/v1/monitors", s.key, { type: "heartbeat", name: "Cron" });
     const token = new URL(beat.heartbeatUrl).pathname.split("/").at(-1)!;
-    expect(await withSpentAlarm(s.id, (ws) => ws.heartbeat(token))).toHaveLength(1);
+    expect(await withOverdueAlarm(s.id, (ws) => ws.heartbeat(token))).toHaveLength(1);
   });
 
   it("leaves a working alarm alone", async () => {

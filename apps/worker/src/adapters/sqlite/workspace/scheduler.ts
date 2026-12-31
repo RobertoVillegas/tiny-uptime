@@ -26,8 +26,9 @@ export class AlarmScheduler implements Scheduler {
       if (current !== null) await this.storage.deleteAlarm();
       return;
     }
-    // An alarm that ran out of retries never fires again, yet Cloudflare still reports its old time.
-    // So what is overdue is always set anew: comparing it with that time would pass it for scheduled.
+    // An alarm that keeps failing, as when a daily limit runs out, waits for Cloudflare to try it again
+    // and meanwhile reads as set for its old time. What is overdue is set anew instead of compared with
+    // that time, which would match and leave the checks waiting.
     const at = Math.max(wake, Date.now());
     if (current !== at) await this.storage.setAlarm(at);
   }
