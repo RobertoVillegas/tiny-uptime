@@ -195,7 +195,9 @@ function buildPublicPage(d: WorkspaceDeps, page: StatusPage, shown: Shown[], vie
   const hourly = range <= HOURLY_UP_TO_DAYS;
   const slots = hourly ? hourSlots(now, range * 24) : daySlots(now, range, zone);
   const slowAt = new Map(shown.map((s) => [s.monitor.id, s.monitor.options.slowThresholdMs]));
-  const bars = sumBars(d, ids, slots, page.historyResetAt, page.showLatency, slowAt);
+  // Read once: an opened day is one of these slots, so its hours are here too.
+  const history = d.history.hourlyFor(ids, Math.max(slots[0]!.from, page.historyResetAt ?? 0));
+  const bars = sumBars(history, slots, page.showLatency, slowAt);
   const windows = d.maintenance.list();
   const resetAt = page.historyResetAt ?? 0;
 
@@ -224,9 +226,12 @@ function buildPublicPage(d: WorkspaceDeps, page: StatusPage, shown: Shown[], vie
   /** A declared incident shows on pages with a monitor it affects, or on every page when it names none. */
   const shows = (i: Incident) => (i.declared ? !i.affects?.length || i.affects.some((id) => names.has(id)) : names.has(i.monitorId));
   // Open incidents always show; finished ones only when they began after a reset.
-  const visible = d.incidents.latest().filter((i) => shows(i) && i.notified && (i.resolvedAt === null || i.startedAt >= resetAt));
-  const recent = visible.filter((i) => i.resolvedAt === null || i.resolvedAt >= now - page.incidentDays * DAY);
   const slot = view.bar === undefined ? undefined : slots.find((s) => s.bar === view.bar);
+  const recentFrom = now - page.incidentDays * DAY;
+  const visible = d.incidents
+    .unresolvedSince(Math.min(recentFrom, slot?.from ?? recentFrom))
+    .filter((i) => shows(i) && i.notified && (i.resolvedAt === null || i.startedAt >= resetAt));
+  const recent = visible.filter((i) => i.resolvedAt === null || i.resolvedAt >= recentFrom);
   const inSlot = slot ? visible.filter((i) => slot.to > resetAt && i.startedAt < slot.to && (i.resolvedAt ?? now) > slot.from) : [];
   const updates = d.incidentUpdates.forIncidents([...new Set([...recent, ...inSlot].map((i) => i.id))], true);
   const toPublic = (i: Incident): PublicIncident => ({
@@ -290,7 +295,7 @@ function buildPublicPage(d: WorkspaceDeps, page: StatusPage, shown: Shown[], vie
           from: iso(slot.from),
           to: iso(slot.to),
           incidents: inSlot.map(toPublic),
-          hours: hourly ? null : hoursOf(d, ids, slot, page, slowAt),
+          hours: hourly ? null : hoursOf(history, ids, slot, page.showLatency, slowAt),
         }
       : null,
     updatedAt: iso(now),
@@ -315,24 +320,23 @@ function daySlots(now: number, range: number, zone: string): Slot[] {
   return starts.slice(0, -1).map((from, i) => ({ bar: localDate(from, zone), from, to: starts[i + 1]! }));
 }
 
+type HourlyCounts = ReturnType<WorkspaceDeps["history"]["hourlyFor"]>;
 type Sum = { checks: number; ok: number; latencySum: number; latencyCount: number };
 
 /**
  * Sums the hourly rollup into the slots, whether each is an hour or a local day, so a day runs
- * midnight to midnight where the page lives. Hours before a reset count for nothing.
+ * midnight to midnight where the page lives. Hours before the first slot count for nothing.
  */
 function sumBars(
-  d: WorkspaceDeps,
-  ids: string[],
+  history: HourlyCounts,
   slots: Slot[],
-  resetAt: number | null,
   latency: boolean,
   slowAt: Map<string, number | null>,
 ): (monitorId: string) => PublicDay[] {
   const sums = new Map<string, Sum[]>();
   const end = slots.at(-1)!.to;
-  for (const p of d.history.hourlyFor(ids, Math.max(slots[0]!.from, resetAt ?? 0))) {
-    if (p.hour >= end) continue;
+  for (const p of history) {
+    if (p.hour < slots[0]!.from || p.hour >= end) continue;
     let i = slots.length - 1;
     while (i > 0 && p.hour < slots[i]!.from) i--;
     let mine = sums.get(p.monitorId);
@@ -348,15 +352,15 @@ function sumBars(
 
 /** An opened day's hours for every component, so a visitor sees which hours were slow or down. */
 function hoursOf(
-  d: WorkspaceDeps,
+  history: HourlyCounts,
   ids: string[],
   day: Slot,
-  page: StatusPage,
+  latency: boolean,
   slowAt: Map<string, number | null>,
 ): Record<string, PublicDay[]> {
   const slots: Slot[] = [];
   for (let at = day.from; at < day.to; at += HOUR) slots.push({ bar: iso(at), from: at, to: at + HOUR });
-  const bars = sumBars(d, ids, slots, page.historyResetAt, page.showLatency, slowAt);
+  const bars = sumBars(history, slots, latency, slowAt);
   return Object.fromEntries(ids.map((id) => [id, bars(id)]));
 }
 

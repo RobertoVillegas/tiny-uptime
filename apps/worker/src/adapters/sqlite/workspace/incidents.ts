@@ -79,8 +79,17 @@ export class SqliteIncidents implements IncidentRepository {
       .map((row) => ({ ...toIncident(row), monitorName: row.name }));
   }
 
-  latest(): Incident[] {
-    return this.sql.exec<Row>("SELECT * FROM incident ORDER BY started_at DESC LIMIT 200").toArray().map(toIncident);
+  /** Two searches, each by its own index; an OR would read every incident. */
+  unresolvedSince(since: number): Incident[] {
+    return this.sql
+      .exec<Row>(
+        `SELECT * FROM incident WHERE resolved_at IS NULL
+         UNION ALL SELECT * FROM incident WHERE resolved_at >= ?
+         ORDER BY started_at DESC LIMIT 200`,
+        since,
+      )
+      .toArray()
+      .map(toIncident);
   }
 
   deleteForMonitor(monitorId: string): void {

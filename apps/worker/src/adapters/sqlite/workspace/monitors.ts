@@ -58,11 +58,11 @@ export class SqliteMonitors implements MonitorRepository {
   constructor(private readonly sql: SqlStorage) {}
 
   list(): Monitor[] {
-    return this.sql.exec<Row>("SELECT * FROM monitor ORDER BY name").toArray().map(toMonitor);
+    return this.sql.exec<Row>("SELECT * FROM monitor").toArray().map(toMonitor).toSorted(byName);
   }
 
   listPublic(): Monitor[] {
-    return this.sql.exec<Row>("SELECT * FROM monitor WHERE public = 1 ORDER BY name").toArray().map(toMonitor);
+    return this.sql.exec<Row>("SELECT * FROM monitor WHERE public = 1").toArray().map(toMonitor).toSorted(byName);
   }
 
   get(id: string): Monitor | null {
@@ -93,6 +93,11 @@ export class SqliteMonitors implements MonitorRepository {
   delete(id: string): void {
     this.sql.exec("DELETE FROM monitor WHERE id = ?", id);
   }
+}
+
+/** Sorted here because SQLite reads every row a second time to sort them. */
+function byName(a: Monitor, b: Monitor): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
 
 function values(m: Monitor): SqlStorageValue[] {

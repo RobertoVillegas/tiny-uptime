@@ -3,6 +3,8 @@ import { first } from "../rows";
 const DAY = 24 * 3_600_000;
 /** Past this share of the day's rows, only checks and the plain status page may read. */
 const RESERVE_FROM = 0.8;
+/** Smaller counts are stored one time in so many, as this many rows. */
+const STEP = 500;
 
 /** The object's SQL, adding up the rows every query reads. */
 export class MeteredSql {
@@ -49,9 +51,14 @@ export class RowBudget {
     private readonly limit: number,
   ) {}
 
-  /** Stored after each call, since the object forgets its memory between them. */
+  /**
+   * Called after each call, since the object forgets its memory between them. An alarm reads a few
+   * dozen rows, and storing that every time would spend thousands of the day's writes. So a small
+   * count is stored as `STEP` rows with a chance of rows / STEP, which adds up to the same total.
+   */
   save(): void {
-    const rows = this.meter.take();
+    const read = this.meter.take();
+    const rows = read >= STEP ? read : Math.random() * STEP < read ? STEP : 0;
     if (this.limit === 0 || rows === 0) return;
     const today = this.today();
     this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('rows_read', ?)", `${today}:${this.used(today) + rows}`);

@@ -52,6 +52,19 @@ function stub(id: string) {
   return env.WORKSPACE.get(env.WORKSPACE.idFromName(id));
 }
 
+/**
+ * An HTTP monitor only `tick` checks. A monitor created unpaused schedules a real alarm for right now,
+ * which can run next to the test's and check or send twice; so it is created paused and switched on here.
+ */
+async function httpMonitor(ws: { id: string; apiKey: string }, body: Record<string, unknown>): Promise<string> {
+  const created = await call("POST", "/api/v1/monitors", { key: ws.apiKey, body: { type: "http", ...body, paused: true } });
+  expect(created.status).toBe(201);
+  await runInDurableObject(stub(ws.id), (_: Workspace, state) => {
+    state.storage.sql.exec("UPDATE monitor SET paused = 0, status = 'pending', next_at = 1 WHERE id = ?", created.body.id);
+  });
+  return created.body.id;
+}
+
 /** Makes every monitor and delivery due now and runs the alarm handler in place, as if time had passed. */
 async function tick(id: string) {
   await runInDurableObject(stub(id), async (ws: Workspace, state) => {
@@ -122,12 +135,7 @@ describe("monitors", () => {
     const ws = await newWorkspace();
     const key = ws.apiKey;
     await call("POST", "/api/v1/channels", { key, body: { type: "webhook", name: "kukuroo", url: "https://hooks.test/secret-path" } });
-    const created = await call("POST", "/api/v1/monitors", {
-      key,
-      body: { type: "http", name: "Site", url: "https://site.test/", expectedStatus: [200], keyword: { value: "hello" } },
-    });
-    expect(created.status).toBe(201);
-    const id = created.body.id;
+    const id = await httpMonitor(ws, { name: "Site", url: "https://site.test/", expectedStatus: [200], keyword: { value: "hello" } });
 
     await tick(ws.id);
     let monitor = (await call("GET", `/api/v1/monitors/${id}`, { key })).body;
@@ -220,12 +228,9 @@ describe("monitors", () => {
 
   it("fails a keyword check when the word is missing", async () => {
     const ws = await newWorkspace();
-    const created = await call("POST", "/api/v1/monitors", {
-      key: ws.apiKey,
-      body: { type: "http", name: "Kw", url: "https://kw.test/", keyword: { value: "absent-word" } },
-    });
+    const id = await httpMonitor(ws, { name: "Kw", url: "https://kw.test/", keyword: { value: "absent-word" } });
     await tick(ws.id);
-    const monitor = (await call("GET", `/api/v1/monitors/${created.body.id}`, { key: ws.apiKey })).body;
+    const monitor = (await call("GET", `/api/v1/monitors/${id}`, { key: ws.apiKey })).body;
     expect(monitor.lastDetail).toBe("HTTP 200, keyword missing");
     expect(monitor.status).toBe("pending");
   });
@@ -241,7 +246,7 @@ describe("monitors", () => {
       if (url === "https://hooks.test/flaky") return new Response("", { status: failHook ? 500 : 200 });
       return new Response("", { status: 503 });
     });
-    await call("POST", "/api/v1/monitors", { key, body: { type: "http", name: "Down", url: "https://down.test/" } });
+    await httpMonitor(ws, { name: "Down", url: "https://down.test/" });
     await tick(ws.id);
     await tick(ws.id);
     const pending = await runInDurableObject(stub(ws.id), (_: Workspace, state) =>
@@ -258,7 +263,7 @@ describe("monitors", () => {
   it("drops a check result when the monitor is paused while the check is in flight", async () => {
     const ws = await newWorkspace();
     const key = ws.apiKey;
-    const id = (await call("POST", "/api/v1/monitors", { key, body: { type: "http", name: "Race", url: "https://race.test/" } })).body.id;
+    const id = await httpMonitor(ws, { name: "Race", url: "https://race.test/" });
     vi.mocked(globalThis.fetch).mockImplementation(async () => {
       await call("PATCH", `/api/v1/monitors/${id}`, { key, body: { paused: true } });
       return new Response("", { status: 503 });

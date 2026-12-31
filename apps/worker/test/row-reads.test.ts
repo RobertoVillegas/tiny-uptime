@@ -119,8 +119,8 @@ describe("rows read", () => {
       const bar = new Date(Date.now() - i * 24 * HOUR).toISOString().slice(0, 10);
       reads.push(await rowsRead(s.id, (ws) => expect(checksOf(view(ws, s.pageId, { days: 90, bar }))).toBe(DAYS * 24)));
     }
-    // The hourly rows alone are 10,080; what is left is the hours since midnight, twice with a bar open.
-    expect(Math.max(...reads)).toBeLessThan(800);
+    // The hourly rows alone are 10,080; what is left is mostly the hours since midnight.
+    expect(Math.max(...reads)).toBeLessThan(500);
   });
 
   it("draws the same bars once history is packed, day after day and across months", async () => {
@@ -243,11 +243,84 @@ describe("rows read", () => {
   });
 });
 
+describe("the row counter", () => {
+  it("adds up to the rows read while storing only a few of the counts", async () => {
+    const s = await seeded();
+    await pack(s.id);
+    let seed = 7;
+    vi.spyOn(Math, "random").mockImplementation(() => (seed = (seed * 16807) % 2147483647) / 2147483647);
+    const stored = () =>
+      runInDurableObject(stub(s.id), (_: Workspace, state) =>
+        Number(
+          state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'rows_read'").toArray()[0]?.value.split(":")[1],
+        ),
+      );
+    const before = await stored();
+    let read = 0;
+    for (let i = 0; i < 1500; i++) read += await rowsRead(s.id, (ws) => ws.alarm());
+    const counted = (await stored()) - before;
+    expect(counted / read).toBeGreaterThan(0.75);
+    expect(counted / read).toBeLessThan(1.25);
+    // Each stored count is 500 rows, so this many writes for 1,500 alarms.
+    expect(counted / 500).toBeLessThan(1500 / 5);
+  });
+});
+
+describe("a workspace that cannot read its database", () => {
+  it("fails instead of passing for one that does not exist, so its alarm is retried", async () => {
+    const s = await seeded();
+    await runInDurableObject(stub(s.id), (ws: Workspace, state) => {
+      vi.spyOn(state.storage.sql, "exec").mockImplementation(() => {
+        throw new Error("Exceeded allowed rows read or written in Durable Objects free tier.");
+      });
+      const wakeUp = () => new (ws.constructor as new (ctx: DurableObjectState, env: Env) => Workspace)(state, env);
+      expect(wakeUp).toThrow("Exceeded allowed rows");
+      vi.restoreAllMocks();
+      expect(wakeUp).not.toThrow();
+    });
+  });
+
+  it("still answers nothing for a guessed id, without writing", async () => {
+    const guessed = env.WORKSPACE.get(env.WORKSPACE.idFromName("aaaaaaaaaaaa"));
+    await runInDurableObject(guessed, (ws: Workspace, state) => {
+      expect(ws.publicPage(null)).toBeNull();
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'meta'").toArray()).toEqual([]);
+    });
+  });
+});
+
+describe("incidents on a public page", () => {
+  it("reads those in view, not the whole history", async () => {
+    const s = await seeded();
+    await pack(s.id);
+    const day = 24 * HOUR;
+    const today = Math.floor(Date.now() / day) * day;
+    await runInDurableObject(stub(s.id), (_: Workspace, state) => {
+      const insert = "INSERT INTO incident (id, monitor_id, started_at, resolved_at, cause) VALUES (?, ?, ?, ?, ?)";
+      for (let i = 0; i < 150; i++)
+        state.storage.sql.exec(insert, `old${i}`, s.ids[0], today - 50 * day + i, today - 50 * day + 1000 + i, "old");
+      state.storage.sql.exec(insert, "long", s.ids[0], today - 40 * day, today - 10 * day, "long");
+      state.storage.sql.exec(insert, "open", s.ids[1], today - 45 * day, null, "open");
+    });
+    const bare = await rowsRead(s.id, (ws) => {
+      const page = view(ws, s.pageId);
+      expect(page.activeIncidents.map((i) => i.id)).toEqual(["open"]);
+      expect(page.pastIncidents.map((i) => i.id)).toEqual(["long"]);
+    });
+    expect(bare).toBeLessThan(300);
+    // A bar in the middle of a long incident shows it, though it neither began nor ended that day.
+    const bar = new Date(today - 20 * day).toISOString().slice(0, 10);
+    await rowsRead(s.id, (ws) =>
+      expect(view(ws, s.pageId, { days: 90, bar }).selected?.incidents.map((i) => i.id)).toEqual(["long", "open"]),
+    );
+  });
+});
+
 describe("an idle wake-up", () => {
   it("costs little, since it happens thousands of times a day", async () => {
     const s = await seeded();
     await pack(s.id);
-    expect(await rowsRead(s.id, (ws) => ws.alarm())).toBeLessThan(MONITORS * 6);
+    expect(await rowsRead(s.id, (ws) => ws.alarm())).toBeLessThan(MONITORS * 4);
   });
 });
 

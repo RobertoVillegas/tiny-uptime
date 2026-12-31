@@ -47,9 +47,19 @@ export class SqliteWorkspaceInfo implements WorkspaceInfoRepository {
     this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('cleanup_at', ?)", String(at));
   }
 
-  /** Asked once per instance: the answer scans every table and index, and a database never goes away. */
+  /**
+   * Whether the workspace was initialized, asked once per instance. It tries the table instead of
+   * looking it up, which would read a row per table and index on every wake-up. Any other failure is
+   * thrown: taking a spent daily limit for a missing workspace would end its alarm for good.
+   */
   private exists(): boolean {
-    this.created ||= this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
+    if (this.created) return true;
+    try {
+      this.meta("schema");
+      this.created = true;
+    } catch (error) {
+      if (!/no such table/i.test(String(error))) throw error;
+    }
     return this.created;
   }
 
