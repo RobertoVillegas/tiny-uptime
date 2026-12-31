@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env as runtimeEnv, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicStatusPage, PublicView } from "@tiny-uptime/contracts";
+import { MeteredSql, RowBudget } from "../src/adapters/sqlite/workspace/row-budget";
 import type { Env } from "../src/runtime/env";
 import worker from "../src/runtime/worker";
 import type { Workspace } from "../src/runtime/workspace-object";
@@ -246,23 +247,27 @@ describe("rows read", () => {
 describe("the row counter", () => {
   it("adds up to the rows read while storing only a few of the counts", async () => {
     const s = await seeded();
-    await pack(s.id);
     let seed = 7;
     vi.spyOn(Math, "random").mockImplementation(() => (seed = (seed * 16807) % 2147483647) / 2147483647);
-    const stored = () =>
-      runInDurableObject(stub(s.id), (_: Workspace, state) =>
-        Number(
-          state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'rows_read'").toArray()[0]?.value.split(":")[1],
-        ),
-      );
-    const before = await stored();
-    let read = 0;
-    for (let i = 0; i < 1500; i++) read += await rowsRead(s.id, (ws) => ws.alarm());
-    const counted = (await stored()) - before;
-    expect(counted / read).toBeGreaterThan(0.75);
-    expect(counted / read).toBeLessThan(1.25);
-    // Each stored count is 500 rows, so this many writes for 1,500 alarms.
-    expect(counted / 500).toBeLessThan(1500 / 5);
+    const calls = 3000;
+    await runInDurableObject(stub(s.id), (_: Workspace, state) => {
+      const meter = new MeteredSql(state.storage.sql);
+      const budget = new RowBudget(meter.storage, meter, 5_000_000);
+      const stored = () => {
+        const row = state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'rows_read'").toArray()[0];
+        return Number(row?.value.split(":")[1] ?? 0);
+      };
+      const before = stored();
+      for (let i = 0; i < calls; i++) {
+        meter.storage.exec("SELECT * FROM monitor").toArray();
+        budget.save();
+      }
+      const counted = stored() - before;
+      expect(counted / (calls * MONITORS)).toBeGreaterThan(0.75);
+      expect(counted / (calls * MONITORS)).toBeLessThan(1.25);
+      // Each stored count is 500 rows, so this is how many times it wrote.
+      expect(counted / 500).toBeLessThan(calls / 10);
+    });
   });
 });
 
@@ -336,13 +341,14 @@ describe("after running out of a daily limit", () => {
     });
 
     await worker.scheduled({} as never, env);
-    await runInDurableObject(stub(s.id), async (ws: Workspace, state) => {
-      const alarm = await state.storage.getAlarm();
-      // Null when it already ran: a past alarm fires at once.
-      if (alarm !== null) expect(alarm).toBeLessThanOrEqual(Date.now());
-      await ws.alarm();
-      expect(await state.storage.getAlarm()).toBeGreaterThan(Date.now());
-    });
+    // The alarm fires for real here; running it by hand as well would race with it.
+    await vi.waitFor(
+      async () => {
+        const next = await runInDurableObject(stub(s.id), (_: Workspace, state) => state.storage.getAlarm());
+        expect(next).toBeGreaterThan(Date.now());
+      },
+      { timeout: 4000 },
+    );
     const after = await call("GET", `/api/v1/monitors/${beat.id}`, s.key);
     expect(after.status).toBe("up");
 
@@ -352,6 +358,53 @@ describe("after running out of a daily limit", () => {
       await ws.alarm();
     });
     expect((await call("GET", `/api/v1/monitors/${beat.id}`, s.key)).status).toBe("down");
+  });
+});
+
+/**
+ * What production showed on 2026-12-28, once queries worked again: an alarm that had failed for hours
+ * still read as set for the time it was due, which is also when the most overdue check was due.
+ */
+async function withOverdueAlarm(id: string, act: (ws: Workspace) => Promise<unknown>): Promise<number[]> {
+  return runInDurableObject(stub(id), async (ws: Workspace, state) => {
+    const due = Date.now() - 2 * HOUR;
+    state.storage.sql.exec("UPDATE monitor SET next_at = ? WHERE type = 'http'", due);
+    const set: number[] = [];
+    vi.spyOn(state.storage, "getAlarm").mockResolvedValue(due);
+    vi.spyOn(state.storage, "setAlarm").mockImplementation(async (at) => void set.push(Number(at)));
+    await act(ws);
+    vi.mocked(state.storage.getAlarm).mockRestore();
+    vi.mocked(state.storage.setAlarm).mockRestore();
+    return set;
+  });
+}
+
+describe("an overdue alarm that kept failing", () => {
+  it("is set again by the schedule", async () => {
+    const s = await seeded();
+    const before = Date.now();
+    const set = await withOverdueAlarm(s.id, (ws) => ws.wake());
+    expect(set).toHaveLength(1);
+    expect(set[0]).toBeGreaterThanOrEqual(before);
+  });
+
+  it("is set again by the next heartbeat", async () => {
+    const s = await seeded();
+    const beat = await call("POST", "/api/v1/monitors", s.key, { type: "heartbeat", name: "Cron" });
+    const token = new URL(beat.heartbeatUrl).pathname.split("/").at(-1)!;
+    expect(await withOverdueAlarm(s.id, (ws) => ws.heartbeat(token))).toHaveLength(1);
+  });
+
+  it("leaves a working alarm alone", async () => {
+    const s = await seeded();
+    await runInDurableObject(stub(s.id), async (ws: Workspace, state) => {
+      state.storage.sql.exec("UPDATE monitor SET next_at = ?", Date.now() + HOUR);
+      await ws.alarm();
+      const set = vi.spyOn(state.storage, "setAlarm");
+      await ws.wake();
+      expect(set).not.toHaveBeenCalled();
+      set.mockRestore();
+    });
   });
 });
 

@@ -48,7 +48,7 @@ export default {
     if ("status" in match) return failWith(match.status, "not_found", match.status === 405 ? "method not allowed" : "not found");
     return match.handler({ request, env, url, params: match.params });
   },
-  /** Makes sure every workspace still has its alarm, in case it was lost. */
+  /** Makes sure every workspace has a working alarm. */
   async scheduled(_event, env): Promise<void> {
     const workspaces = await env.DIRECTORY.get(env.DIRECTORY.idFromName("directory")).list();
     const woken = await Promise.allSettled(workspaces.map((w) => env.WORKSPACE.get(env.WORKSPACE.idFromName(w.id)).wake()));

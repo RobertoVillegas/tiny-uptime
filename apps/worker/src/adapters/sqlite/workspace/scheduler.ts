@@ -24,9 +24,13 @@ export class AlarmScheduler implements Scheduler {
     const current = await this.storage.getAlarm();
     if (wake == null) {
       if (current !== null) await this.storage.deleteAlarm();
-    } else if (current !== wake) {
-      await this.storage.setAlarm(wake);
+      return;
     }
+    // An alarm that keeps failing, as when a daily limit runs out, waits for Cloudflare to try it again
+    // and meanwhile reads as set for its old time. What is overdue is set anew instead of compared with
+    // that time, which would match and leave the checks waiting.
+    const at = Math.max(wake, Date.now());
+    if (current !== at) await this.storage.setAlarm(at);
   }
 
   private followUpWake(): number | null {
