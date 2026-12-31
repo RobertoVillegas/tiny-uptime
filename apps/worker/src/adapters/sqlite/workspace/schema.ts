@@ -164,4 +164,8 @@ export const MIGRATIONS: string[] = [
   ) WITHOUT ROWID;
   DELETE FROM meta WHERE key = 'cleanup_at';
   `,
+  // 8: finds the incidents a public page shows. `rollup_daily` is no longer written or read since here.
+  `
+  CREATE INDEX incident_resolved ON incident (resolved_at) WHERE resolved_at IS NOT NULL;
+  `,
 ];

@@ -33,8 +33,8 @@ export interface IncidentRepository {
   recordReminder(id: string, at: number): void;
   markEscalated(id: string, at: number): void;
   list(query: { limit: number; monitorId?: string }): IncidentListing[];
-  /** The newest incidents, for public pages. */
-  latest(): Incident[];
+  /** Incidents open at some point since `since`, newest first: the open ones and those resolved after it. */
+  unresolvedSince(since: number): Incident[];
   deleteForMonitor(monitorId: string): void;
   purgeResolvedBefore(cutoff: number): void;
 }
@@ -56,8 +56,6 @@ export interface HistoryRepository {
   publicHourly(since: number): (HourlyPoint & { monitorId: string })[];
   /** Every monitor's hourly rows since `since`, oldest first. */
   allHourly(since: number): (HourlyPoint & { monitorId: string })[];
-  /** Checks and passes per day (UTC) since `since`, for the given monitors. */
-  daily(monitorIds: string[], since: number): { monitorId: string; day: number; checks: number; ok: number }[];
   /** Checks and passes per hour since `since`, for the given monitors. */
   hourlyFor(
     monitorIds: string[],

@@ -25,10 +25,7 @@ type HourlySum = ReturnType<HistoryRepository["hourlyFor"]>[number];
  */
 const PER_MONITOR = "FROM monitor m CROSS JOIN rollup r ON r.monitor_id = m.id AND r.hour >= ?";
 
-/**
- * One row per monitor and hour, plus one per monitor and day for status pages' daily bars:
- * a check costs two upserts, and a page reads 90 rows per monitor instead of 2,160.
- */
+/** One row per monitor and hour, which a check updates, and finished days packed into one per month. */
 export class SqliteHistory implements HistoryRepository {
   constructor(private readonly sql: SqlStorage) {}
 
@@ -47,25 +44,6 @@ export class SqliteHistory implements HistoryRepository {
       sample.latencyMs,
       sample.latencyMs,
     );
-    this.sql.exec(
-      `INSERT INTO rollup_daily (monitor_id, day, checks, ok) VALUES (?, ?, 1, ?)
-       ON CONFLICT (monitor_id, day) DO UPDATE SET checks = checks + 1, ok = ok + excluded.ok`,
-      monitorId,
-      Math.floor(at / DAY) * DAY,
-      sample.ok ? 1 : 0,
-    );
-  }
-
-  daily(monitorIds: string[], since: number): { monitorId: string; day: number; checks: number; ok: number }[] {
-    if (monitorIds.length === 0) return [];
-    return this.sql
-      .exec<{ monitor_id: string; day: number; checks: number; ok: number }>(
-        `SELECT * FROM rollup_daily WHERE day >= ? AND monitor_id IN (${monitorIds.map(() => "?").join(", ")})`,
-        since,
-        ...monitorIds,
-      )
-      .toArray()
-      .map((r) => ({ monitorId: r.monitor_id, day: r.day, checks: r.checks, ok: r.ok }));
   }
 
   /**
